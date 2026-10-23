@@ -247,6 +247,7 @@ class LegalRAG:
         self._private_fetch_k = config("RAG_PRIVATE_FETCH_K", default=9, cast=int)
         self._lexical_enabled = config("RAG_LEXICAL_ENABLED", default=True, cast=bool)
         self._citation_retry = config("RAG_CITATION_RETRY", default=True, cast=bool)
+        self._corpus_collection = config("RAG_CORPUS_COLLECTION", default="langchain")
         self._lexical_ready = False
         self._lexical = LexicalIndex(_LEXICAL_DB_PATH) if self._lexical_enabled else None
         self._topic_hints = self._load_topic_hints()
@@ -357,6 +358,7 @@ class LegalRAG:
         """Carga la base de datos vectorial de forma diferida (lazy loading)."""
         if self._vector_store is None and os.path.exists(_CHROMA_DIR):
             self._vector_store = Chroma(
+                collection_name=self._corpus_collection,
                 persist_directory=_CHROMA_DIR,
                 embedding_function=self.embeddings,
             )
@@ -425,6 +427,7 @@ class LegalRAG:
             documents=splits,
             embedding=self.embeddings,
             persist_directory=_CHROMA_DIR,
+            collection_name=self._corpus_collection,
         )
         return True
 
@@ -497,6 +500,7 @@ class LegalRAG:
                 documents=splits,
                 embedding=self.embeddings,
                 persist_directory=_CHROMA_DIR,
+                collection_name=self._corpus_collection,
             )
 
         if self._lexical and self._lexical_ready:

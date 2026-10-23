@@ -54,6 +54,8 @@ cp backend/.env.example backend/.env
 uv run python backend/manage.py migrate
 # Opcional: preconstruir el índice de artículos (evita ~35 s en la primera consulta)
 uv run python backend/manage.py rebuild_article_index
+# Opcional: construir una colección Chroma con chunks por artículo y evaluarla
+uv run python backend/manage.py reindex_corpus_articles
 uv run python backend/manage.py runserver
 
 # Frontend (nueva terminal)
@@ -94,6 +96,7 @@ Abrir `http://localhost:5173` en el navegador. Registrarse o acceder como invita
 | `RAG_LEXICAL_ENABLED` | `True` | Activa el índice FTS5 para recuperar el texto exacto de artículos citados |
 | `RAG_CITATION_RETRY` | `True` | Reintenta una vez si la respuesta no cita fuentes o cita fuentes inexistentes |
 | `RAG_BOOTSTRAP_DEFAULT_DATA` | `True` | Indexar PDFs automáticamente al iniciar |
+| `RAG_CORPUS_COLLECTION` | `langchain` | Colección Chroma del corpus; usar `langchain_articles` tras la reindexación por artículo |
 
 ### Frontend (`frontend/.env`)
 
@@ -198,6 +201,18 @@ src/
 ├── tests/                              # Pruebas del frontend
 └── index.css                           # Tailwind CSS v4 con tema Gold Glassmorphism
 ```
+
+## Reindexación por artículo (opcional)
+
+El índice denso original usa ventanas de 1.600 caracteres. Para mejorar la recuperación semántica se puede construir una colección paralela con chunks que comienzan en cada artículo:
+
+```bash
+uv run python backend/manage.py reindex_corpus_articles
+# Luego, en backend/.env:
+# RAG_CORPUS_COLLECTION=langchain_articles
+```
+
+La colección actual (`langchain`) no se modifica. La nueva incluye metadatos de artículo y página, se puede probar con `--limit` y reconstruir con `--force`. Requiere reiniciar el backend.
 
 ## Limitaciones
 
