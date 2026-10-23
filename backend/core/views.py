@@ -501,6 +501,7 @@ class ChatView(APIView):
             "title": conversation.title,
             "guided": guided,
             "study_mode": preferences.student_mode,
+            "citation_report": result.get("citation_report"),
         })
 
 
