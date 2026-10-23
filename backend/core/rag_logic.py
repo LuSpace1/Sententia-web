@@ -23,6 +23,7 @@ from .lexical_index import (
     extract_article_numbers,
     normalize_text,
 )
+from .reranker import OnnxReranker
 
 # Ruta absoluta al directorio de la base de datos vectorial
 _CHROMA_DIR = str(Path(__file__).resolve().parent.parent.parent / "data" / "chroma_db")
@@ -248,9 +249,20 @@ class LegalRAG:
         self._lexical_enabled = config("RAG_LEXICAL_ENABLED", default=True, cast=bool)
         self._citation_retry = config("RAG_CITATION_RETRY", default=True, cast=bool)
         self._corpus_collection = config("RAG_CORPUS_COLLECTION", default="langchain")
+        self._rerank_enabled = config("RAG_RERANK_ENABLED", default=True, cast=bool)
+        self._rerank_top_k = config("RAG_RERANK_TOP_K", default=6, cast=int)
+        self._rerank_candidates = config("RAG_RERANK_CANDIDATES", default=12, cast=int)
+        self._rerank_model_dir = config(
+            "RAG_RERANK_MODEL_DIR",
+            default=str(_DATA_DIR / "models" / "jina-reranker-v2-int8"),
+        )
         self._lexical_ready = False
         self._lexical = LexicalIndex(_LEXICAL_DB_PATH) if self._lexical_enabled else None
         self._topic_hints = self._load_topic_hints()
+        self._reranker = OnnxReranker(
+            self._rerank_model_dir,
+            enabled=self._rerank_enabled,
+        )
 
         query_instruction = config(
             "OLLAMA_EMBED_QUERY_PREFIX",
@@ -689,6 +701,11 @@ class LegalRAG:
             return store.similarity_search_by_vector(query_vector, k=k)
 
     @staticmethod
+    def _is_index_page(document) -> bool:
+        text = (document.page_content or "")[:500]
+        return "ÍNDICE TEMÁTICO" in text or "ÍNDICE ANALÍTICO" in text
+
+    @staticmethod
     def _doc_key(document) -> str:
         content = re.sub(r"\s+", " ", document.page_content or "").strip()
         return content[:280]
@@ -964,14 +981,17 @@ class LegalRAG:
         # para no responder con fragmentos que no tengan relación real.
         query_vector = self.embeddings.embed_query(search_query)
         docs = []
+        reranking = bool(self._reranker and self._reranker.enabled)
+        common_k = self._rerank_candidates if reranking else self._top_k
+        common_fetch = max(self._fetch_k, common_k * 2)
 
         if common_count:
             docs.extend(
                 self._retrieve_relevant(
                     common_store,
                     query_vector,
-                    k=self._top_k,
-                    fetch_k=self._fetch_k,
+                    k=common_k,
+                    fetch_k=common_fetch,
                 )
             )
 
@@ -992,6 +1012,9 @@ class LegalRAG:
         if article_docs:
             docs = article_docs + docs
 
+        # Las páginas de índice contaminan el contexto y engañan al reranker.
+        docs = [doc for doc in docs if not self._is_index_page(doc)]
+
         # Eliminar duplicados conservando el orden de relevancia.
         unique_docs = []
         seen = set()
@@ -1000,7 +1023,21 @@ class LegalRAG:
             if key and key not in seen:
                 seen.add(key)
                 unique_docs.append(doc)
-        docs = self._dedupe_for_sources(unique_docs[:8])
+        docs = self._dedupe_for_sources(unique_docs[:max(8, common_k + self._private_top_k)])
+
+        if self._reranker and self._reranker.enabled and docs:
+            article_keys = {self._doc_key(doc) for doc in article_docs}
+            dense_candidates = [
+                doc for doc in docs
+                if self._doc_key(doc) not in article_keys
+            ]
+            if dense_candidates:
+                reranked = self._reranker.rerank(
+                    search_query,
+                    dense_candidates,
+                    top_k=self._rerank_top_k,
+                )
+                docs = self._dedupe_for_sources(article_docs + reranked)
 
         if not docs:
             return {

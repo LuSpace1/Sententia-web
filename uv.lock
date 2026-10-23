@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -2093,11 +2093,15 @@ dependencies = [
     { name = "django" },
     { name = "django-cors-headers" },
     { name = "djangorestframework" },
+    { name = "huggingface-hub" },
     { name = "langchain-chroma" },
     { name = "langchain-community" },
     { name = "langchain-ollama" },
+    { name = "numpy" },
+    { name = "onnxruntime" },
     { name = "pypdf" },
     { name = "python-decouple" },
+    { name = "tokenizers" },
 ]
 
 [package.metadata]
@@ -2106,11 +2110,15 @@ requires-dist = [
     { name = "django", specifier = ">=5.2" },
     { name = "django-cors-headers", specifier = ">=4.9.0" },
     { name = "djangorestframework", specifier = ">=3.16.0" },
+    { name = "huggingface-hub", specifier = ">=0.30" },
     { name = "langchain-chroma", specifier = ">=1.1.0" },
     { name = "langchain-community", specifier = ">=0.3.0" },
     { name = "langchain-ollama", specifier = ">=0.3.0" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "onnxruntime", specifier = ">=1.20" },
     { name = "pypdf", specifier = ">=5.0.0" },
     { name = "python-decouple", specifier = ">=3.8" },
+    { name = "tokenizers", specifier = ">=0.20" },
 ]
 
 [[package]]

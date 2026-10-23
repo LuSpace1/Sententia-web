@@ -9,10 +9,14 @@ dependencies = [
     "django>=5.2",
     "django-cors-headers>=4.9.0",
     "djangorestframework>=3.16.0",
+    "huggingface-hub>=0.30",
     "langchain-chroma>=1.1.0",
     "langchain-community>=0.3.0",
     "langchain-ollama>=0.3.0",
+    "numpy>=1.26",
+    "onnxruntime>=1.20",
     "pypdf>=5.0.0",
     "python-decouple>=3.8",
+    "tokenizers>=0.20",
 ]
 

@@ -83,3 +83,4 @@ data/private/
 data/lexical.db
 data/lexical.db-shm
 data/lexical.db-wal
+data/models/

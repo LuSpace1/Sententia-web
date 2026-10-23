@@ -48,7 +48,7 @@ git clone <url-del-repo>
 cd sententia-web
 
 # Backend
-uv sync
+uv sync --all-packages
 cp backend/.env.example backend/.env
 # Editar backend/.env con SECRET_KEY propio (opcional)
 uv run python backend/manage.py migrate
@@ -65,7 +65,7 @@ cp .env.example .env
 npm run dev
 ```
 
-> `uv sync` se ejecuta desde la raíz del proyecto, donde el archivo `.python-version` define la versión de Python y `pyproject.toml` configura el workspace con el miembro `backend/`.
+> `uv sync --all-packages` se ejecuta desde la raíz del proyecto, donde el archivo `.python-version` define la versión de Python y `pyproject.toml` configura el workspace con el miembro `backend/`. Usa `--all-packages` para instalar también las dependencias del backend.
 
 Abrir `http://localhost:5173` en el navegador. Registrarse o acceder como invitado.
 
@@ -95,6 +95,10 @@ Abrir `http://localhost:5173` en el navegador. Registrarse o acceder como invita
 | `RAG_PRIVATE_TOP_K` / `RAG_PRIVATE_FETCH_K` | `3` / `9` | Equivalentes para documentos privados |
 | `RAG_LEXICAL_ENABLED` | `True` | Activa el índice FTS5 para recuperar el texto exacto de artículos citados |
 | `RAG_CITATION_RETRY` | `True` | Reintenta una vez si la respuesta no cita fuentes o cita fuentes inexistentes |
+| `RAG_RERANK_ENABLED` | `True` | Reordena los candidatos con un cross-encoder local |
+| `RAG_RERANK_TOP_K` | `6` | Documentos que se conservan después del reranking |
+| `RAG_RERANK_CANDIDATES` | `12` | Candidatos densos que se recuperan antes de rerankear |
+| `RAG_RERANK_MODEL_DIR` | `data/models/jina-reranker-v2-int8` | Modelo ONNX int8 de Jina Reranker v2 |
 | `RAG_BOOTSTRAP_DEFAULT_DATA` | `True` | Indexar PDFs automáticamente al iniciar |
 | `RAG_CORPUS_COLLECTION` | `langchain` | Colección Chroma del corpus; usar `langchain_articles` tras la reindexación por artículo |
 
@@ -202,6 +206,15 @@ src/
 └── index.css                           # Tailwind CSS v4 con tema Gold Glassmorphism
 ```
 
+## Reranker local (opcional)
+
+Después de recuperar los candidatos densos, un cross-encoder multilingüe los reordena antes de construir el contexto. Se usa Jina Reranker v2 en formato ONNX int8 (~270 MB), ejecutado en CPU con `onnxruntime`; no requiere torch ni GPU.
+
+- La primera consulta descarga el modelo en `data/models/jina-reranker-v2-int8` (ignorado por git). Si no hay red o el modelo no está disponible, el sistema sigue funcionando con el orden denso.
+- Añade aproximadamente 0,5–1 s por consulta en CPU.
+- Se controla con `RAG_RERANK_ENABLED`, `RAG_RERANK_TOP_K`, `RAG_RERANK_CANDIDATES` y `RAG_RERANK_MODEL_DIR`.
+- Las páginas de índice del corpus se descartan antes del reranking.
+
 ## Reindexación por artículo (opcional)
 
 El índice denso original usa ventanas de 1.600 caracteres. Para mejorar la recuperación semántica se puede construir una colección paralela con chunks que comienzan en cada artículo:
@@ -212,7 +225,7 @@ uv run python backend/manage.py reindex_corpus_articles
 # RAG_CORPUS_COLLECTION=langchain_articles
 ```
 
-La colección actual (`langchain`) no se modifica. La nueva incluye metadatos de artículo y página, se puede probar con `--limit` y reconstruir con `--force`. Requiere reiniciar el backend.
+La colección actual (`langchain`) no se modifica. La nueva incluye metadatos de artículo y página, se puede probar con `--limit` y reconstruir con `--force`. La construcción completa puede tardar varios minutos según el hardware. Requiere reiniciar el backend.
 
 ## Limitaciones
 
