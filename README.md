@@ -207,9 +207,9 @@ src/
 - El validador de citas comprueba que la fuente exista y que el artículo aparezca literalmente en el contexto; no verifica la vigencia legal ni la correcta interpretación de la norma.
 - El lookup exacto de artículos funciona cuando la consulta menciona el número o coincide con un tema del mapeo `data/topic_articles.json`. Las consultas semánticas fuera de ese mapeo siguen dependiendo del ranking denso y pueden recuperar fragmentos genéricos; la siguiente mejora es un reranker o una reindexación por artículo.
 - El índice de artículos se construye en la primera consulta (unos 35 s con los once PDFs actuales) o anticipadamente con `rebuild_article_index`. Debe reconstruirse si se agregan o actualizan documentos del corpus.
-- El frontend aún carga las tipografías desde Google Fonts; para una instalación completamente offline deben self-hostearse.
+- Las tipografías Newsreader y Sora están self-hosteadas en `frontend/public/fonts` bajo SIL OFL 1.1; no se requieren CDNs en runtime.
 - Este proyecto no reemplaza la asesoría legal profesional. Las respuestas se generan en base al contexto recuperado y pueden contener errores si el contexto es insuficiente o impreciso.
 
 ## Diseño visual
 
-El tema Gold Glassmorphism utiliza fondos oscuros (#0a0a0f), acentos dorados (#c3a564) y paneles con efecto blur. La tipografía emplea Newsreader para títulos y Sora para texto, cargadas desde Google Fonts. Las animaciones son sutiles y la interfaz es responsiva con sidebar colapsable en dispositivos móviles.
+El tema Gold Glassmorphism utiliza fondos oscuros (#0a0a0f), acentos dorados (#c3a564) y paneles con efecto blur. La tipografía emplea Newsreader para títulos y Sora para texto, servidas localmente desde `frontend/public/fonts`. Las animaciones son sutiles y la interfaz es responsiva con sidebar colapsable en dispositivos móviles.
