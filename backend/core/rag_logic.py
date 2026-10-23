@@ -960,11 +960,24 @@ class LegalRAG:
         return re.sub(r"\s+", " ", without_accents)
 
     @classmethod
+    def _article_in_text(cls, article: str, normalized_text: str) -> bool:
+        key = cls._normalize_for_match(article)
+        if not key:
+            return False
+        return any(candidate in normalized_text for candidate in (
+            f"articulo {key}",
+            f"art {key}",
+            f"art. {key}",
+        ))
+
+    @classmethod
     def validate_citations(cls, answer: str, docs) -> dict:
         """Verifica que las citas de la respuesta existan en el contexto.
 
         - ``[Fuente N]`` debe estar dentro del rango 1..len(docs).
         - ``Art. N`` / ``Artículo N`` debe aparecer literalmente en algún chunk.
+        - Si un artículo se cita junto a una fuente, debe aparecer en esa fuente
+          (no solo en otra parte del contexto).
         """
         answer = answer or ""
         cited_sources = [int(number) for number in _SOURCE_CITATION_RE.findall(answer)]
@@ -973,9 +986,12 @@ class LegalRAG:
             if number < 1 or number > len(docs)
         })
 
-        context = cls._normalize_for_match(
-            "\n".join((doc.page_content or "") for doc in docs)
-        )
+        doc_texts = [
+            cls._normalize_for_match(doc.page_content or "")
+            for doc in docs
+        ]
+        context = "\n".join(doc_texts)
+
         unsupported_articles = []
         seen_articles = set()
         for raw_article in _ARTICLE_CITATION_RE.findall(answer):
@@ -984,18 +1000,59 @@ class LegalRAG:
             if not key or key in seen_articles:
                 continue
             seen_articles.add(key)
-            candidates = (
-                f"articulo {key}",
-                f"art {key}",
-                f"art. {key}",
-            )
-            if not any(candidate in context for candidate in candidates):
+            if not cls._article_in_text(article, context):
                 unsupported_articles.append(article)
 
+        misattributed_articles = []
+        seen_misattributed = set()
+        for segment in re.split(r"(?<=[.!?])\s+|\n+", answer):
+            article_matches = list(_ARTICLE_CITATION_RE.finditer(segment))
+            source_matches = list(_SOURCE_CITATION_RE.finditer(segment))
+            if not article_matches or not source_matches:
+                continue
+
+            for index, article_match in enumerate(article_matches):
+                article = article_match.group(1).strip()
+                if not article:
+                    continue
+
+                next_article_start = (
+                    article_matches[index + 1].start()
+                    if index + 1 < len(article_matches)
+                    else len(segment)
+                )
+                source_numbers = []
+                for source_match in source_matches:
+                    if article_match.end() <= source_match.start() < next_article_start:
+                        number = int(source_match.group(1))
+                        if 1 <= number <= len(docs):
+                            source_numbers.append(number)
+
+                if not source_numbers:
+                    continue
+
+                if not any(
+                    cls._article_in_text(article, doc_texts[number - 1])
+                    for number in source_numbers
+                ):
+                    key = (article.lower(), tuple(sorted(set(source_numbers))))
+                    if key in seen_misattributed:
+                        continue
+                    seen_misattributed.add(key)
+                    misattributed_articles.append({
+                        "article": article,
+                        "sources": sorted(set(source_numbers)),
+                    })
+
         return {
-            "valid": not invalid_sources and not unsupported_articles,
+            "valid": (
+                not invalid_sources
+                and not unsupported_articles
+                and not misattributed_articles
+            ),
             "invalid_sources": invalid_sources,
             "unsupported_articles": unsupported_articles,
+            "misattributed_articles": misattributed_articles,
             "cited_sources": sorted(set(cited_sources)),
         }
 
@@ -1104,6 +1161,18 @@ class LegalRAG:
                 f"> ⚠️ Verificación automática: las referencias a {references} "
                 "no aparecen literalmente en el contexto recuperado. "
                 "Confirma su texto y vigencia en la fuente oficial."
+            )
+
+        if report.get("misattributed_articles") and not self._is_refusal(answer):
+            details = ", ".join(
+                f"Art. {item['article']} (Fuente {', '.join(map(str, item['sources']))})"
+                for item in report["misattributed_articles"]
+            )
+            answer = (
+                f"{answer.rstrip()}\n\n"
+                f"> ⚠️ Verificación automática: las referencias a {details} "
+                "no coinciden con el texto de la fuente citada. "
+                "Confirma el artículo en la fuente oficial."
             )
 
         if missing_citations and not self._is_refusal(answer):
