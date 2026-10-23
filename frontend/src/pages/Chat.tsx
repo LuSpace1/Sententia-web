@@ -6,6 +6,7 @@ import {
   ListChecks, GraduationCap,
 } from 'lucide-react';
 import { chatService, healthService } from '../services/api';
+import { useAuth } from '../context/useAuth';
 import { downloadMarkdown, generateId } from '../utils';
 import ChatSidebar from '../components/ChatSidebar';
 import ChatMessages from '../components/ChatMessages';
@@ -100,6 +101,7 @@ type SettingsTab = 'general' | 'train' | 'customization' | 'hidden';
 const SIDEBAR_WIDTH = 280;
 
 export default function Chat() {
+  const { user } = useAuth();
   const [chats, setChats] = useState<ChatType[]>([createInitialChat()]);
   const [activeChatId, setActiveChatId] = useState(chats[0].id);
   const [input, setInput] = useState('');
@@ -968,6 +970,7 @@ export default function Chat() {
         initialTab={settingsTab}
         isTraining={false}
         trainingStatus={null}
+        canTrain={Boolean(user?.is_staff)}
         studentMode={studentMode}
         onToggleStudentMode={handleToggleStudentMode}
         onClose={() => setIsSettingsOpen(false)}

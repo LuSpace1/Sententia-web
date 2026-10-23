@@ -2,12 +2,14 @@ export interface User {
   username: string;
   token: string;
   isDemo?: boolean;
+  is_staff?: boolean;
 }
 
 export interface AuthResponse {
   token: string;
   username: string;
   isDemo?: boolean;
+  is_staff?: boolean;
 }
 
 export type MessageRole = 'user' | 'assistant';

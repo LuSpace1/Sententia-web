@@ -165,6 +165,7 @@ class RegisterView(APIView):
             {
                 "token": token.key,
                 "username": user.username,
+                "is_staff": user.is_staff,
                 "message": "Usuario registrado con éxito",
             },
             status=status.HTTP_201_CREATED,
@@ -188,7 +189,11 @@ class LoginView(APIView):
             )
 
         token, _ = Token.objects.get_or_create(user=user)
-        return Response({"token": token.key, "username": user.username})
+        return Response({
+            "token": token.key,
+            "username": user.username,
+            "is_staff": user.is_staff,
+        })
 
 
 class DemoLoginView(APIView):
@@ -211,6 +216,7 @@ class DemoLoginView(APIView):
             {
                 "token": token.key,
                 "username": user.username,
+                "is_staff": user.is_staff,
                 "isDemo": True,
             }
         )
@@ -795,7 +801,7 @@ def draft_label(document_type: str) -> str:
 class TrainView(APIView):
     """Agrega documentos al corpus legal compartido de esta instalación."""
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request):
         if "file" not in request.FILES:

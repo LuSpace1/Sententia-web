@@ -20,6 +20,7 @@ interface Props {
   initialTab?: SettingsTab;
   isTraining?: boolean;
   trainingStatus?: TrainingStatus | null;
+  canTrain: boolean;
   studentMode: boolean;
   onToggleStudentMode: (enabled: boolean) => void | Promise<void>;
   onClose: () => void;
@@ -41,6 +42,7 @@ export default function SettingsModal({
   initialTab = 'general',
   isTraining,
   trainingStatus,
+  canTrain,
   studentMode,
   onToggleStudentMode,
   onClose,
@@ -70,8 +72,9 @@ export default function SettingsModal({
   const resolvedIsTraining = isTraining || localIsTraining;
 
   useEffect(() => {
-    if (isSettingsOpen) setSettingsTab(initialTab);
-  }, [isSettingsOpen, initialTab]);
+    if (!isSettingsOpen) return;
+    setSettingsTab(!canTrain && initialTab === 'train' ? 'general' : initialTab);
+  }, [isSettingsOpen, initialTab, canTrain]);
 
   useEffect(() => {
     if (!isSettingsOpen || settingsTab !== 'corpus') return;
@@ -161,7 +164,9 @@ export default function SettingsModal({
 
   const tabs: { id: SettingsTab; icon: React.ReactNode; label: string }[] = [
     { id: 'general', icon: <SettingsIcon size={16} />, label: 'General' },
-    { id: 'train', icon: <Database size={16} />, label: 'Entrenar' },
+    ...(canTrain
+      ? [{ id: 'train' as SettingsTab, icon: <Database size={16} />, label: 'Entrenar' }]
+      : []),
     { id: 'corpus', icon: <BookMarked size={16} />, label: 'Corpus' },
     { id: 'customization', icon: <Palette size={16} />, label: 'Personalizar' },
     { id: 'hidden', icon: <EyeOff size={16} />, label: 'Ocultos' },

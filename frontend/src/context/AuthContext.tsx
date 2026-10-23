@@ -24,11 +24,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const handleDemo = useCallback(async () => {
     try {
       const res = await authService.demoLogin();
-      const { token, isDemo } = res.data;
+      const { token, isDemo, is_staff } = res.data;
       const demoData: User = {
         username: 'Invitado',
         token,
         isDemo: isDemo ?? true,
+        is_staff: is_staff ?? false,
       };
       localStorage.setItem('user', JSON.stringify(demoData));
       setUser(demoData);
@@ -37,6 +38,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         username: 'Invitado',
         token: 'demo-token-' + Date.now(),
         isDemo: true,
+        is_staff: false,
       };
       localStorage.setItem('user', JSON.stringify(demoData));
       setUser(demoData);
