@@ -4,7 +4,7 @@ La recuperación densa prioriza similitud semántica global y puede dejar arriba
 fragmentos genéricos o páginas de índice. Este cross-encoder evalúa cada par
 (consulta, fragmento) y reordena los candidatos antes de construir el contexto.
 
-Usa el modelo int8 de Jina Reranker v2 (multilingüe, ~270 MB) con
+Usa el modelo Apache 2.0 mMARCO MiniLMv2 multilingüe (~225 MB) con
 ``onnxruntime`` y ``tokenizers``; no requiere torch ni GPU.
 """
 
@@ -16,8 +16,8 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
-_MODEL_REPO = "jinaai/jina-reranker-v2-base-multilingual"
-_MODEL_FILE = "onnx/model_int8.onnx"
+_MODEL_REPO = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+_MODEL_FILE = "onnx/model_O4.onnx"
 _TOKENIZER_FILE = "tokenizer.json"
 
 
@@ -72,7 +72,15 @@ class OnnxReranker:
                 str(self.model_dir / _TOKENIZER_FILE)
             )
             self._tokenizer.enable_truncation(max_length=self.max_length)
-            self._tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
+            pad_id = self._tokenizer.token_to_id("[PAD]")
+            pad_token = "[PAD]"
+            if pad_id is None:
+                pad_id = self._tokenizer.token_to_id("<pad>")
+                pad_token = "<pad>"
+            self._tokenizer.enable_padding(
+                pad_id=1 if pad_id is None else pad_id,
+                pad_token=pad_token,
+            )
             self._input_names = {
                 item.name for item in self._session.get_inputs()
             }

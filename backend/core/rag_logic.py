@@ -254,7 +254,7 @@ class LegalRAG:
         self._rerank_candidates = config("RAG_RERANK_CANDIDATES", default=12, cast=int)
         self._rerank_model_dir = config(
             "RAG_RERANK_MODEL_DIR",
-            default=str(_DATA_DIR / "models" / "jina-reranker-v2-int8"),
+            default=str(_DATA_DIR / "models" / "mmarco-minilmv2-reranker"),
         )
         rerank_model_path = Path(self._rerank_model_dir)
         if not rerank_model_path.is_absolute():
@@ -712,6 +712,21 @@ class LegalRAG:
         return "ÍNDICE TEMÁTICO" in text or "ÍNDICE ANALÍTICO" in text
 
     @staticmethod
+    def _is_low_quality_fragment(document) -> bool:
+        """Descarta continuaciones y cabeceras de página antes del reranking."""
+        text = (document.page_content or "").lstrip()
+        if not text:
+            return True
+        if text[0].islower() or text[0] in ".,;:)":
+            return True
+        header = text[:100]
+        if re.match(r"^\d+\s+", text) and (
+            "Dirección" in header or "Biblioteca" in header
+        ):
+            return True
+        return False
+
+    @staticmethod
     def _doc_key(document) -> str:
         content = re.sub(r"\s+", " ", document.page_content or "").strip()
         return content[:280]
@@ -1038,6 +1053,11 @@ class LegalRAG:
                 if self._doc_key(doc) not in article_keys
             ]
             if dense_candidates:
+                filtered_candidates = [
+                    doc for doc in dense_candidates
+                    if not self._is_low_quality_fragment(doc)
+                ]
+                dense_candidates = filtered_candidates or dense_candidates
                 reranked = self._reranker.rerank(
                     search_query,
                     dense_candidates,

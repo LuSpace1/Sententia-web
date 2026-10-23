@@ -98,7 +98,7 @@ Abrir `http://localhost:5173` en el navegador. Registrarse o acceder como invita
 | `RAG_RERANK_ENABLED` | `True` | Reordena los candidatos con un cross-encoder local |
 | `RAG_RERANK_TOP_K` | `6` | Documentos que se conservan después del reranking |
 | `RAG_RERANK_CANDIDATES` | `12` | Candidatos densos que se recuperan antes de rerankear |
-| `RAG_RERANK_MODEL_DIR` | `data/models/jina-reranker-v2-int8` | Modelo ONNX int8 de Jina Reranker v2 |
+| `RAG_RERANK_MODEL_DIR` | `data/models/mmarco-minilmv2-reranker` | Cross-encoder multilingüe mMARCO MiniLMv2 (Apache 2.0) |
 | `RAG_BOOTSTRAP_DEFAULT_DATA` | `True` | Indexar PDFs automáticamente al iniciar |
 | `RAG_CORPUS_COLLECTION` | `langchain` | Colección Chroma del corpus; usar `langchain_articles` tras la reindexación por artículo |
 
@@ -208,12 +208,13 @@ src/
 
 ## Reranker local (opcional)
 
-Después de recuperar los candidatos densos, un cross-encoder multilingüe los reordena antes de construir el contexto. Se usa Jina Reranker v2 en formato ONNX int8 (~270 MB), ejecutado en CPU con `onnxruntime`; no requiere torch ni GPU.
+Después de recuperar los candidatos densos, un cross-encoder multilingüe los reordena antes de construir el contexto. Se usa mMARCO MiniLMv2 multilingüe en formato ONNX (~225 MB), con licencia Apache 2.0, ejecutado en CPU con `onnxruntime`; no requiere torch ni GPU.
 
-- La primera consulta descarga el modelo en `data/models/jina-reranker-v2-int8` (ignorado por git). Si no hay red o el modelo no está disponible, el sistema sigue funcionando con el orden denso.
+- La primera consulta descarga el modelo en `data/models/mmarco-minilmv2-reranker` (ignorado por git). Si no hay red o el modelo no está disponible, el sistema sigue funcionando con el orden denso.
 - Añade aproximadamente 0,5–1 s por consulta en CPU.
 - Se controla con `RAG_RERANK_ENABLED`, `RAG_RERANK_TOP_K`, `RAG_RERANK_CANDIDATES` y `RAG_RERANK_MODEL_DIR`.
-- Las páginas de índice del corpus se descartan antes del reranking.
+- Las páginas de índice y los fragmentos que empiezan a mitad de frase se descartan antes del reranking.
+- El modelo por defecto es Apache 2.0. Jina Reranker v2 ofrece mayor precisión, pero su licencia CC-BY-NC-4.0 no permite uso comercial; si se evalúa, debe revisarse la licencia según el caso de uso.
 
 ## Reindexación por artículo (opcional)
 
