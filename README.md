@@ -26,7 +26,7 @@ El sistema sigue el paradigma RAG en tres etapas:
 
 2. **Recuperación**: Al recibir una consulta, el sistema verifica primero que el mejor resultado supere el umbral `RAG_MIN_RELEVANCE` y luego busca los fragmentos más relevantes usando MMR (Maximum Marginal Relevance) con `k=6` documentos y `fetch_k=16`. Además mantiene un índice auxiliar de artículos (SQLite FTS5) construido desde los PDFs: si la consulta menciona "Artículo 160", recupera el texto exacto de ese artículo y lo antepone al contexto, sin depender de la similitud vectorial. Para consultas frecuentes sin número de artículo existe un mapeo editable en `data/topic_articles.json` (por ejemplo, "feriado anual" → Art. 67); es una semilla mínima que debe revisarse jurídicamente antes de ampliarla. Las consultas se embeden con el prefijo de instrucción que exige Qwen3-Embedding; los documentos se indexan sin ese prefijo. Si existe historial de conversación, la pregunta se reformula primero con una instancia del modelo sin *thinking*.
 
-3. **Generación**: El contexto recuperado se envía junto con la pregunta del usuario al modelo LLM local. La respuesta se redacta estrictamente basada en ese contexto, con citas a los artículos correspondientes cuando están disponibles en los fragmentos recuperados. Un validador posterior comprueba que las citas `[Fuente N]` existan y que los artículos mencionados aparezcan en el contexto; si el modelo inventa una fuente, se reintenta una vez y, si persiste, se elimina la cita inválida y se advierte al usuario.
+3. **Generación**: El contexto recuperado se envía junto con la pregunta del usuario al modelo LLM local. La respuesta se redacta estrictamente basada en ese contexto, con citas a los artículos correspondientes cuando están disponibles en los fragmentos recuperados. Un validador posterior comprueba que las citas `[Fuente N]` existan y que los artículos mencionados aparezcan en el contexto y en la fuente citada; si el modelo inventa una fuente o no cita ninguna, se reintenta una vez en modo normal y, si persiste, se elimina la cita inválida y se advierte al usuario. La respuesta puede entregarse completa o en streaming NDJSON.
 
 El sistema incluye además un clasificador de consultas que detecta saludos, agradecimientos y despedidas mediante expresiones regulares, respondiendo de forma adecuada sin invocar al LLM ni a la base vectorial, reduciendo latencia y uso innecesario de recursos.
 
@@ -120,7 +120,7 @@ Además del chat, Sententia incorpora un flujo de trabajo pensado para consultas
 
 | Ruta | Método | Autenticación | Descripción |
 |---|---|---|---|
-| `/api/chat/` | POST | Token requerido | Envía consulta legal, recibe respuesta con citas, fuentes y próximos pasos |
+| `/api/chat/` | POST | Token requerido | Envía consulta legal y recibe citas, fuentes y próximos pasos; con `stream: true` devuelve NDJSON (`token`/`done`) |
 | `/api/conversations/` | GET, POST | Token requerido | Lista y crea conversaciones persistentes |
 | `/api/conversations/<id>/` | GET, PATCH, DELETE | Token requerido | Consulta, renombra, fija, oculta o elimina una conversación |
 | `/api/conversations/<id>/summary/` | POST | Token requerido | Genera un resumen exportable para asesoría profesional |
