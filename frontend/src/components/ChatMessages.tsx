@@ -555,7 +555,7 @@ export default function ChatMessages({
             );
           })}
 
-          {loading && (
+          {loading && !messages.some(m => m.status === 'streaming') && (
             <div className="flex w-full gap-3">
               <div className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-accent/15 bg-accent/[0.07] text-accent">
                 <Scale size={13} />

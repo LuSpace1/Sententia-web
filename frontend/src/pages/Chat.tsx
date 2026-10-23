@@ -472,13 +472,35 @@ export default function Chat() {
         : userMsgContent.substring(0, 30) + (userMsgContent.length > 30 ? '...' : '');
     }
 
+    const assistantId = generateId();
+    const assistantPlaceholder: Message = {
+      id: assistantId,
+      role: 'assistant',
+      content: 'Generando respuesta…',
+      status: 'streaming',
+      createdAt: Date.now(),
+    };
+
     setChats(prev => prev.map(c => {
-      if (c.id === activeChatId) return { ...c, title: newTitle, messages: [...c.messages, userMessage], updatedAt: Date.now() };
+      if (c.id === activeChatId) return { ...c, title: newTitle, messages: [...c.messages, userMessage, assistantPlaceholder], updatedAt: Date.now() };
       return c;
     }));
     setInput('');
     setGuidedMode(false);
     setLoading(true);
+
+    let accumulated = '';
+
+    const patchAssistant = (patch: Partial<Message>) => {
+      setChats(prev => prev.map(c => {
+        if (c.id !== activeChatId) return c;
+        return {
+          ...c,
+          messages: c.messages.map(m => m.id === assistantId ? { ...m, ...patch } : m),
+          updatedAt: Date.now(),
+        };
+      }));
+    };
 
     try {
       const historyMessages = messages
@@ -486,22 +508,29 @@ export default function Chat() {
         .slice(-8)
         .map(m => ({ role: m.role, content: m.content }));
       const conversationId = isPersistedChat(activeChat.id) ? activeChat.id : undefined;
-      const response = await chatService.sendMessage(
+      const finalResponse = await chatService.streamMessage(
         userMsgContent,
         historyMessages,
         conversationId,
-        { guided: wasGuided },
+        {
+          guided: wasGuided,
+          onToken: (token) => {
+            accumulated += token;
+            patchAssistant({ content: accumulated, status: 'streaming' });
+          },
+        },
       );
-      const { answer, sources, next_steps, conversation_id, message_id, title } = response.data;
+      const { answer, sources, next_steps, conversation_id, message_id, title } = finalResponse;
 
       const assistantMessage: Message = {
-        id: message_id || generateId(),
+        id: message_id || assistantId,
         role: 'assistant',
-        content: answer,
+        content: answer || accumulated,
         sources: sources ?? [],
         nextSteps: next_steps ?? [],
         metadata: { guided: wasGuided, study_mode: studentMode },
         feedback: null,
+        status: 'completed',
         createdAt: Date.now(),
       };
 
@@ -511,7 +540,7 @@ export default function Chat() {
           ...c,
           id: conversation_id || c.id,
           title: title || c.title,
-          messages: [...c.messages, assistantMessage],
+          messages: c.messages.map(m => m.id === assistantId ? assistantMessage : m),
           updatedAt: Date.now(),
         };
       }));
@@ -520,12 +549,30 @@ export default function Chat() {
         setActiveChatId(conversation_id);
       }
     } catch (err) {
-      const axiosErr = err as { response?: { status?: number; data?: { code?: string; model?: string; purpose?: string; error?: string; models?: ModelPrompt[] } } };
+      const axiosErr = err as { response?: { status?: number; data?: { code?: string; model?: string; purpose?: string; error?: string; models?: ModelPrompt[]; partial?: boolean; conversation_id?: string } } };
+      const errData = axiosErr?.response?.data;
       const statusCode = axiosErr?.response?.status;
-      const errorCode = axiosErr?.response?.data?.code;
-      const modelName = axiosErr?.response?.data?.model;
-      const purpose = axiosErr?.response?.data?.purpose;
-      const missingModels = axiosErr?.response?.data?.models;
+      const errorCode = errData?.code;
+      const modelName = errData?.model;
+      const purpose = errData?.purpose;
+      const missingModels = errData?.models;
+
+      if (errData?.partial) {
+        const partialContent = `${accumulated}\n\n> ⚠️ La respuesta se interrumpió antes de finalizar. Intenta nuevamente.`;
+        setChats(prev => prev.map(c => {
+          if (c.id !== activeChatId) return c;
+          return {
+            ...c,
+            id: errData.conversation_id || c.id,
+            messages: c.messages.map(m => m.id === assistantId ? { ...m, content: partialContent, status: 'error' } : m),
+            updatedAt: Date.now(),
+          };
+        }));
+        if (errData.conversation_id && errData.conversation_id !== activeChatId) {
+          setActiveChatId(errData.conversation_id);
+        }
+        return;
+      }
 
       let errorContent: string;
       let modelPrompt: ModelPrompt | null = null;
@@ -541,13 +588,25 @@ export default function Chat() {
       } else if (statusCode === 401 || statusCode === 403) {
         errorContent = '### Sesión no autorizada\nNo se pudo validar tu sesión. Vuelve a iniciar sesión o activa el modo demo desde el inicio.';
       } else {
-        errorContent = `### Falla Sistémica\n${axiosErr?.response?.data?.error || 'No fue posible contactar con los servidores de Sententia. Reintente en unos momentos, recuerde encender Ollama.'}`;
+        errorContent = `### Falla Sistémica\n${errData?.error || 'No fue posible contactar con los servidores de Sententia. Reintente en unos momentos, recuerde encender Ollama.'}`;
       }
 
-      const errorMessage: Message = { id: generateId(), role: 'assistant', content: errorContent, modelPrompt, modelPrompts };
+      const errorMessage: Message = {
+        id: assistantId,
+        role: 'assistant',
+        content: errorContent,
+        modelPrompt,
+        modelPrompts,
+        status: 'error',
+        createdAt: Date.now(),
+      };
       setChats(prev => prev.map(c => {
-        if (c.id === activeChatId) return { ...c, messages: [...c.messages, errorMessage], updatedAt: Date.now() };
-        return c;
+        if (c.id !== activeChatId) return c;
+        return {
+          ...c,
+          messages: c.messages.map(m => m.id === assistantId ? errorMessage : m),
+          updatedAt: Date.now(),
+        };
       }));
     } finally {
       setLoading(false);

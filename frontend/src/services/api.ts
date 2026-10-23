@@ -85,6 +85,91 @@ export const chatService = {
       ...(options.guided ? { guided: true } : {}),
     }),
 
+  streamMessage: async (
+    question: string,
+    chatHistory: ChatHistoryMessage[] = [],
+    conversationId?: string,
+    options: { guided?: boolean; onToken?: (token: string) => void } = {},
+  ): Promise<ChatResponse> => {
+    const response = await fetch(`${API_BASE_URL}/api/chat/`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildAuthHeaders(),
+      },
+      body: JSON.stringify({
+        question,
+        chat_history: chatHistory,
+        stream: true,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
+        ...(options.guided ? { guided: true } : {}),
+      }),
+    });
+
+    if (!response.ok) {
+      let data: unknown = {};
+      try {
+        data = await response.json();
+      } catch {
+        // El cuerpo del error no era JSON.
+      }
+      throw { response: { status: response.status, data } };
+    }
+
+    if (!response.body) {
+      throw new Error('El servidor no devolvió un stream de respuesta.');
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResponse: ChatResponse | null = null;
+
+    const handleLine = (line: string) => {
+      if (!line.trim()) return;
+
+      const event = JSON.parse(line) as Partial<ChatResponse> & {
+        type?: string;
+        content?: string;
+        error?: string;
+        partial?: boolean;
+      };
+
+      if (event.type === 'token') {
+        options.onToken?.(event.content ?? '');
+        return;
+      }
+
+      if (event.type === 'done') {
+        finalResponse = event as ChatResponse;
+        return;
+      }
+
+      if (event.type === 'error') {
+        throw { response: { status: 500, data: event } };
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      lines.forEach(handleLine);
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) handleLine(buffer);
+
+    if (!finalResponse) {
+      throw new Error('El stream terminó sin una respuesta final.');
+    }
+
+    return finalResponse;
+  },
+
   listConversations: () =>
     apiClient.get<ApiConversation[]>('/api/conversations/'),
 

@@ -101,6 +101,7 @@ export interface ChatResponse {
     cited_sources?: number[];
     invalid_sources?: number[];
     unsupported_articles?: string[];
+    misattributed_articles?: Array<{ article: string; sources: number[] }>;
     missing_citations?: boolean;
     sanitized?: boolean;
   } | null;
