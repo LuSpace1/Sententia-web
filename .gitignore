@@ -79,3 +79,4 @@ static_root/
 staticfiles/
 local_settings.py
 data/chroma_db/
+data/private/
