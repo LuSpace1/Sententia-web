@@ -256,6 +256,12 @@ class LegalRAG:
             "RAG_RERANK_MODEL_DIR",
             default=str(_DATA_DIR / "models" / "jina-reranker-v2-int8"),
         )
+        rerank_model_path = Path(self._rerank_model_dir)
+        if not rerank_model_path.is_absolute():
+            rerank_model_path = (
+                Path(__file__).resolve().parent.parent.parent / rerank_model_path
+            )
+        self._rerank_model_dir = str(rerank_model_path)
         self._lexical_ready = False
         self._lexical = LexicalIndex(_LEXICAL_DB_PATH) if self._lexical_enabled else None
         self._topic_hints = self._load_topic_hints()
