@@ -763,36 +763,124 @@ class LegalRAG:
         guided: bool = False,
         corpus_metadata: dict | None = None,
     ) -> dict:
-        """Consulta el RAG y devuelve la respuesta junto con sus fuentes.
+        """Consulta el RAG y devuelve la respuesta junto con sus fuentes."""
+        corpus_metadata = corpus_metadata or {}
+        prepared = self._prepare_query(
+            question,
+            chat_history=chat_history,
+            private_collection=private_collection,
+            study_mode=study_mode,
+            guided=guided,
+            corpus_metadata=corpus_metadata,
+        )
+        if prepared["early"]:
+            return prepared["response"]
 
-        Args:
-            question: Pregunta en lenguaje natural.
-            chat_history: Mensajes previos de LangChain.
-            private_collection: Colección Chroma privada del usuario, si tiene documentos.
-            study_mode: Añade explicaciones didácticas y preguntas de repaso.
-            guided: Estructura la respuesta como análisis guiado de un caso.
-            corpus_metadata: Metadatos de vigencia por nombre de archivo.
+        answer, report = self._generate_grounded_answer(
+            prepared["chain"],
+            prepared["payload"],
+            prepared["docs"],
+        )
+        return self._build_result(answer, report, prepared["docs"], corpus_metadata)
 
-        Returns:
-            dict con ``answer`` (str), ``sources`` (list[dict]) y ``next_steps`` (list[str]).
+    def stream_query_with_sources(
+        self,
+        question: str,
+        chat_history: list | None = None,
+        private_collection: str | None = None,
+        study_mode: bool = False,
+        guided: bool = False,
+        corpus_metadata: dict | None = None,
+    ):
+        """Genera la respuesta en streaming y entrega un evento final con metadatos.
+
+        No se reintenta la generación: los tokens ya fueron enviados. El evento
+        ``done`` incluye la respuesta final (con advertencias de citas) para que
+        el cliente pueda reemplazar el texto parcial.
         """
+        corpus_metadata = corpus_metadata or {}
+        prepared = self._prepare_query(
+            question,
+            chat_history=chat_history,
+            private_collection=private_collection,
+            study_mode=study_mode,
+            guided=guided,
+            corpus_metadata=corpus_metadata,
+        )
+        if prepared["early"]:
+            response = prepared["response"]
+            yield {
+                "type": "done",
+                "answer": response["answer"],
+                "sources": response.get("sources", []),
+                "next_steps": response.get("next_steps", []),
+                "citation_report": response.get("citation_report"),
+            }
+            return
+
+        docs = prepared["docs"]
+        answer_parts = []
+        for chunk in prepared["chain"].stream(prepared["payload"]):
+            token = chunk if isinstance(chunk, str) else getattr(chunk, "content", "")
+            if not token:
+                continue
+            answer_parts.append(token)
+            yield {"type": "token", "content": token}
+
+        answer = "".join(answer_parts).strip()
+        report = self.validate_citations(answer, docs)
+        report["missing_citations"] = (
+            bool(docs)
+            and not report["cited_sources"]
+            and not self._is_refusal(answer)
+        )
+        answer, report = self._apply_citation_warnings(answer, report, docs)
+        result = self._build_result(answer, report, docs, corpus_metadata)
+        yield {
+            "type": "done",
+            "answer": result["answer"],
+            "sources": result["sources"],
+            "next_steps": result["next_steps"],
+            "citation_report": result["citation_report"],
+        }
+
+    def _prepare_query(
+        self,
+        question: str,
+        chat_history: list | None = None,
+        private_collection: str | None = None,
+        study_mode: bool = False,
+        guided: bool = False,
+        corpus_metadata: dict | None = None,
+    ) -> dict:
+        """Resuelve recuperación y prompt; separa el modo normal del streaming."""
         chat_history = chat_history or []
         corpus_metadata = corpus_metadata or {}
 
         # 0. Detectar saludos/small talk antes de invocar RAG
         greeting_response = self._classify_query(question)
         if greeting_response:
-            return {"answer": greeting_response, "sources": [], "next_steps": []}
+            return {
+                "early": True,
+                "response": {
+                    "answer": greeting_response,
+                    "sources": [],
+                    "next_steps": [],
+                },
+            }
 
         # 1. Verificar si Ollama está corriendo
         if not self._is_ollama_running():
             return {
-                "answer": (
-                    "⚠️ El servidor de Ollama no responde. "
-                    "Asegúrate de que Ollama esté abierto y corriendo en tu equipo."
-                ),
-                "sources": [],
-                "next_steps": [],
+                "early": True,
+                "response": {
+                    "answer": (
+                        "⚠️ El servidor de Ollama no responde. "
+                        "Asegúrate de que Ollama esté abierto y corriendo en tu equipo."
+                    ),
+                    "sources": [],
+                    "next_steps": [],
+                },
             }
 
         self._require_model(
@@ -826,12 +914,15 @@ class LegalRAG:
 
         if common_count == 0 and private_count == 0:
             return {
-                "answer": (
-                    "📚 No tengo leyes en mi base de conocimiento todavía. "
-                    "Agrega documentos al corpus o sube un documento privado para consultarlo."
-                ),
-                "sources": [],
-                "next_steps": [],
+                "early": True,
+                "response": {
+                    "answer": (
+                        "📚 No tengo leyes en mi base de conocimiento todavía. "
+                        "Agrega documentos al corpus o sube un documento privado para consultarlo."
+                    ),
+                    "sources": [],
+                    "next_steps": [],
+                },
             }
 
         # Limitar historial a los últimos 4 turnos (2 exchanges) para no saturar el contexto
@@ -909,15 +1000,18 @@ class LegalRAG:
 
         if not docs:
             return {
-                "answer": (
-                    "No encontré fragmentos legales suficientemente relacionados con tu consulta. "
-                    "Intenta precisar el problema o agrega el documento que corresponda."
-                ),
-                "sources": [],
-                "next_steps": [],
+                "early": True,
+                "response": {
+                    "answer": (
+                        "No encontré fragmentos legales suficientemente relacionados con tu consulta. "
+                        "Intenta precisar el problema o agrega el documento que corresponda."
+                    ),
+                    "sources": [],
+                    "next_steps": [],
+                },
             }
 
-        # --- Paso 3: Responder con el contexto recuperado ---
+        # --- Paso 3: Preparar la respuesta con el contexto recuperado ---
         system_prompt = _SYSTEM_PROMPT
         if guided:
             system_prompt += _GUIDED_PROMPT_ADDENDUM
@@ -929,24 +1023,24 @@ class LegalRAG:
             MessagesPlaceholder("chat_history"),
             ("human", "{input}"),
         ])
-        qa_chain = qa_prompt | self.llm | StrOutputParser()
 
-        payload = {
-            "context": self._format_docs(docs, corpus_metadata),
-            "input": question,
-            "chat_history": trimmed_history,
+        return {
+            "early": False,
+            "docs": docs,
+            "chain": qa_prompt | self.llm | StrOutputParser(),
+            "payload": {
+                "context": self._format_docs(docs, corpus_metadata),
+                "input": question,
+                "chat_history": trimmed_history,
+            },
         }
-        answer, citation_report = self._generate_grounded_answer(
-            qa_chain,
-            payload,
-            docs,
-        )
 
+    def _build_result(self, answer: str, report: dict, docs, corpus_metadata: dict) -> dict:
         return {
             "answer": answer,
             "sources": self._extract_sources(docs, corpus_metadata),
             "next_steps": self._extract_next_steps(answer),
-            "citation_report": citation_report,
+            "citation_report": report,
         }
 
     @staticmethod
@@ -1148,11 +1242,16 @@ class LegalRAG:
             except Exception:
                 pass
 
-        if report["invalid_sources"]:
-            answer = self._sanitize_invalid_sources(answer, len(docs))
+        return self._apply_citation_warnings(answer, report, docs)
+
+    @classmethod
+    def _apply_citation_warnings(cls, answer: str, report: dict, docs) -> tuple[str, dict]:
+        """Añade advertencias deterministas y elimina citas inválidas."""
+        if report.get("invalid_sources"):
+            answer = cls._sanitize_invalid_sources(answer, len(docs))
             report["sanitized"] = True
 
-        if report["unsupported_articles"] and not self._is_refusal(answer):
+        if report.get("unsupported_articles") and not cls._is_refusal(answer):
             references = ", ".join(
                 f"Art. {article}" for article in report["unsupported_articles"]
             )
@@ -1163,7 +1262,7 @@ class LegalRAG:
                 "Confirma su texto y vigencia en la fuente oficial."
             )
 
-        if report.get("misattributed_articles") and not self._is_refusal(answer):
+        if report.get("misattributed_articles") and not cls._is_refusal(answer):
             details = ", ".join(
                 f"Art. {item['article']} (Fuente {', '.join(map(str, item['sources']))})"
                 for item in report["misattributed_articles"]
@@ -1175,7 +1274,7 @@ class LegalRAG:
                 "Confirma el artículo en la fuente oficial."
             )
 
-        if missing_citations and not self._is_refusal(answer):
+        if report.get("missing_citations") and not cls._is_refusal(answer):
             answer = (
                 f"{answer.rstrip()}\n\n"
                 "> ⚠️ Verificación automática: la respuesta no cita fuentes "

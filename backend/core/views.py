@@ -349,6 +349,114 @@ class ChatView(APIView):
         except Exception:
             pass
 
+    def _stream_response(
+        self,
+        *,
+        question,
+        chat_history,
+        conversation,
+        user_message,
+        created_conversation,
+        private_collection,
+        guided,
+        preferences,
+    ):
+        """Devuelve NDJSON con tokens y un evento final persistido."""
+
+        def event_stream():
+            answer_parts = []
+            try:
+                for event in _rag_system.stream_query_with_sources(
+                    question,
+                    chat_history=chat_history,
+                    private_collection=private_collection,
+                    study_mode=preferences.student_mode,
+                    guided=guided,
+                    corpus_metadata=_corpus_metadata(),
+                ):
+                    event_type = event.get("type")
+                    if event_type == "token":
+                        answer_parts.append(event.get("content", ""))
+                        yield json.dumps(
+                            {"type": "token", "content": event.get("content", "")},
+                            ensure_ascii=False,
+                        ) + "\n"
+                        continue
+
+                    if event_type == "done":
+                        assistant_message = ChatMessage.objects.create(
+                            conversation=conversation,
+                            role=ChatMessage.Role.ASSISTANT,
+                            content=event["answer"],
+                            sources=event.get("sources", []),
+                            next_steps=event.get("next_steps", []),
+                            metadata={
+                                "guided": guided,
+                                "study_mode": preferences.student_mode,
+                            },
+                        )
+                        conversation.save()
+                        yield json.dumps({
+                            "type": "done",
+                            "answer": assistant_message.content,
+                            "sources": assistant_message.sources,
+                            "next_steps": assistant_message.next_steps,
+                            "conversation_id": str(conversation.id),
+                            "message_id": str(assistant_message.id),
+                            "title": conversation.title,
+                            "guided": guided,
+                            "study_mode": preferences.student_mode,
+                            "citation_report": event.get("citation_report"),
+                        }, ensure_ascii=False) + "\n"
+                        return
+
+                # Si el generador termina sin un evento done, se trata como error.
+                raise RuntimeError("El stream terminó sin un evento done")
+            except Exception as exc:
+                partial = "".join(answer_parts).strip()
+                if partial:
+                    assistant_message = ChatMessage.objects.create(
+                        conversation=conversation,
+                        role=ChatMessage.Role.ASSISTANT,
+                        content=(
+                            partial
+                            + "\n\n> ⚠️ La respuesta se interrumpió antes de finalizar. "
+                            "Intenta nuevamente."
+                        ),
+                        sources=[],
+                        next_steps=[],
+                        metadata={
+                            "guided": guided,
+                            "study_mode": preferences.student_mode,
+                        },
+                    )
+                    conversation.save()
+                    yield json.dumps({
+                        "type": "error",
+                        "error": str(exc),
+                        "partial": True,
+                        "conversation_id": str(conversation.id),
+                        "message_id": str(assistant_message.id),
+                    }, ensure_ascii=False) + "\n"
+                else:
+                    self._cleanup_failed_turn(
+                        conversation,
+                        user_message,
+                        created_conversation,
+                    )
+                    yield json.dumps(
+                        {"type": "error", "error": str(exc)},
+                        ensure_ascii=False,
+                    ) + "\n"
+
+        response = StreamingHttpResponse(
+            event_stream(),
+            content_type="application/x-ndjson",
+        )
+        response["Cache-Control"] = "no-cache"
+        response["X-Accel-Buffering"] = "no"
+        return response
+
     def post(self, request):
         question = (request.data.get("question") or "").strip()
         if not question:
@@ -455,6 +563,18 @@ class ChatView(APIView):
             status=UserDocument.Status.READY,
         ).exists():
             private_collection = _rag_system.private_collection_name(request.user.id)
+
+        if request.data.get("stream"):
+            return self._stream_response(
+                question=question,
+                chat_history=chat_history,
+                conversation=conversation,
+                user_message=user_message,
+                created_conversation=created_conversation,
+                private_collection=private_collection,
+                guided=guided,
+                preferences=preferences,
+            )
 
         try:
             result = _rag_system.query_with_sources(
