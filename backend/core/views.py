@@ -1,23 +1,139 @@
-import os
 import json
+import os
 import urllib.request
 from pathlib import Path
-from django.core.files.storage import FileSystemStorage
-from django.contrib.auth.hashers import make_password
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from django.http import StreamingHttpResponse
-from rest_framework import status, permissions
-from rest_framework.authtoken.models import Token
-from django.contrib.auth.models import User
-from django.contrib.auth import authenticate
 
-from .serializers import UserSerializer
+from django.contrib.auth import authenticate
+from django.contrib.auth.hashers import make_password
+from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
+from django.core.files.storage import FileSystemStorage
+from django.http import StreamingHttpResponse
+from django.utils import timezone
+from rest_framework import permissions, status
+from rest_framework.authtoken.models import Token
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from langchain_core.messages import AIMessage, HumanMessage
+
+from .models import (
+    Conversation,
+    CorpusDocument,
+    DocumentDraft,
+    Message as ChatMessage,
+    MessageFeedback,
+    UserDocument,
+    UserPreference,
+)
 from .rag_logic import LegalRAG, ModelDependencyError
-from langchain_core.messages import HumanMessage, AIMessage
+from .serializers import (
+    ConversationSerializer,
+    CorpusDocumentSerializer,
+    DocumentDraftSerializer,
+    MessageFeedbackSerializer,
+    UserDocumentSerializer,
+    UserPreferenceSerializer,
+    UserSerializer,
+)
 
 # Instancia compartida del sistema RAG (se inicializa una sola vez)
 _rag_system = LegalRAG()
+
+_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
+_SUPPORTED_EXTENSIONS = (".pdf", ".txt", ".md")
+_MAX_PRIVATE_DOCUMENT_SIZE = 20 * 1024 * 1024  # 20 MB
+
+_CORPUS_TITLE_OVERRIDES = {
+    "Constitucion_Chile.pdf": "Constitución de Chile",
+    "Codigo_Civil.pdf": "Código Civil",
+    "Codigo_Organico_de_Tribunales.pdf": "Código Orgánico de Tribunales",
+    "Codigo_Penal.pdf": "Código Penal",
+    "Codigo_Procesal_Penal.pdf": "Código Procesal Penal",
+    "Codigo_Sanitario.pdf": "Código Sanitario",
+    "Codigo_Tributario.pdf": "Código Tributario",
+    "Codigo_de_Comercio.pdf": "Código de Comercio",
+    "Codigo_de_Mineria.pdf": "Código de Minería",
+    "Codigo_de_Procedimiento_Civil.pdf": "Código de Procedimiento Civil",
+    "Codigo_del_Trabajo.pdf": "Código del Trabajo",
+}
+
+
+def _corpus_metadata() -> dict:
+    """Mapa nombre de archivo → metadatos de vigencia para enriquecer las fuentes."""
+    return {
+        document.filename: document.source_metadata()
+        for document in CorpusDocument.objects.filter(is_present=True)
+    }
+
+
+def _sync_corpus_documents() -> list[CorpusDocument]:
+    """Sincroniza los archivos presentes en data/ con sus metadatos formales."""
+    if not _DATA_DIR.exists():
+        return list(CorpusDocument.objects.all())
+
+    present_files = [
+        path
+        for path in _DATA_DIR.iterdir()
+        if path.is_file() and path.suffix.lower() in _SUPPORTED_EXTENSIONS
+    ]
+    present_names = {path.name for path in present_files}
+
+    for path in present_files:
+        title = _CORPUS_TITLE_OVERRIDES.get(
+            path.name,
+            path.stem.replace("_", " ").strip() or path.name,
+        )
+        document, created = CorpusDocument.objects.get_or_create(
+            filename=path.name,
+            defaults={"title": title[:255], "is_present": True},
+        )
+        updates = []
+        if not created and not document.is_present:
+            document.is_present = True
+            updates.append("is_present")
+        if not created and path.name in _CORPUS_TITLE_OVERRIDES and document.title != title:
+            document.title = title
+            updates.append("title")
+        if updates:
+            document.save(update_fields=[*updates, "updated_at"])
+
+    for document in CorpusDocument.objects.exclude(filename__in=present_names):
+        if document.is_present:
+            document.is_present = False
+            document.save(update_fields=["is_present", "updated_at"])
+
+    return list(CorpusDocument.objects.all())
+
+
+def _conversation_title(question: str, guided: bool) -> str:
+    """Genera un título breve; en consultas guiadas usa el área, no el prompt completo."""
+    if guided:
+        for line in question.splitlines():
+            if line.lower().startswith("área del derecho:"):
+                area = line.split(":", 1)[1].strip()
+                if area:
+                    return f"Consulta guiada · {area}"[:200]
+        return "Consulta guiada"
+    return question[:80]
+
+
+def _conversation_sources(conversation: Conversation) -> list[dict]:
+    """Fuentes únicas citadas en una conversación, conservando el orden de aparición."""
+    sources = []
+    seen = set()
+    for message in conversation.messages.all():
+        for source in message.sources or []:
+            key = (
+                source.get("document"),
+                source.get("page"),
+                (source.get("excerpt") or "")[:120],
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            sources.append(source)
+    return sources
 
 
 class HealthView(APIView):
@@ -100,21 +216,192 @@ class DemoLoginView(APIView):
         )
 
 
-class ChatView(APIView):
-    """Endpoint para realizar consultas al sistema RAG legal."""
+class ConversationListView(APIView):
+    """Lista y crea conversaciones del usuario autenticado."""
 
     permission_classes = [permissions.IsAuthenticated]
 
+    def get(self, request):
+        conversations = (
+            Conversation.objects
+            .filter(user=request.user)
+            .prefetch_related("messages__feedbacks")
+        )
+        return Response(
+            ConversationSerializer(
+                conversations,
+                many=True,
+                context={"request": request},
+            ).data
+        )
+
     def post(self, request):
-        question = request.data.get("question", "").strip()
+        title = (request.data.get("title") or "Nueva consulta legal").strip()[:200]
+        conversation = Conversation.objects.create(
+            user=request.user,
+            title=title or "Nueva consulta legal",
+        )
+        return Response(
+            ConversationSerializer(
+                conversation,
+                context={"request": request},
+            ).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class ConversationDetailView(APIView):
+    """Consulta, actualiza o elimina una conversación propia."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @staticmethod
+    def _get_conversation(request, conversation_id):
+        try:
+            return (
+                Conversation.objects
+                .prefetch_related("messages__feedbacks")
+                .get(pk=conversation_id, user=request.user)
+            )
+        except (Conversation.DoesNotExist, ValidationError, ValueError):
+            return None
+
+    def get(self, request, conversation_id):
+        conversation = self._get_conversation(request, conversation_id)
+        if not conversation:
+            return Response(
+                {"error": "Conversación no encontrada"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(
+            ConversationSerializer(
+                conversation,
+                context={"request": request},
+            ).data
+        )
+
+    def patch(self, request, conversation_id):
+        conversation = self._get_conversation(request, conversation_id)
+        if not conversation:
+            return Response(
+                {"error": "Conversación no encontrada"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        data = request.data
+        if "title" in data:
+            title = (data.get("title") or "").strip()[:200]
+            if title:
+                conversation.title = title
+        if "is_pinned" in data or "isPinned" in data:
+            conversation.is_pinned = bool(data.get("is_pinned", data.get("isPinned")))
+        if "is_hidden" in data or "isHidden" in data:
+            conversation.is_hidden = bool(data.get("is_hidden", data.get("isHidden")))
+
+        conversation.save()
+        return Response(
+            ConversationSerializer(
+                conversation,
+                context={"request": request},
+            ).data
+        )
+
+    def delete(self, request, conversation_id):
+        conversation = self._get_conversation(request, conversation_id)
+        if not conversation:
+            return Response(
+                {"error": "Conversación no encontrada"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        conversation.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ChatView(APIView):
+    """Endpoint para realizar consultas al sistema RAG legal y persistirlas."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @staticmethod
+    def _history_from_conversation(conversation) -> list:
+        messages = list(conversation.messages.order_by("created_at"))
+        history = []
+        for message in messages[-8:]:
+            if message.role == ChatMessage.Role.USER:
+                history.append(HumanMessage(content=message.content))
+            elif message.role == ChatMessage.Role.ASSISTANT:
+                history.append(AIMessage(content=message.content))
+        return history
+
+    @staticmethod
+    def _cleanup_failed_turn(conversation, user_message, created_conversation: bool):
+        """Evita dejar conversaciones huérfanas cuando falla una consulta."""
+        try:
+            user_message.delete()
+            if created_conversation and not conversation.messages.exists():
+                conversation.delete()
+        except Exception:
+            pass
+
+    def post(self, request):
+        question = (request.data.get("question") or "").strip()
         if not question:
             return Response(
                 {"error": "La pregunta es obligatoria"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        guided = bool(request.data.get("guided"))
+        preferences, _ = UserPreference.objects.get_or_create(user=request.user)
+
+        conversation = None
+        conversation_id = request.data.get("conversation_id")
+        if conversation_id:
+            try:
+                conversation = Conversation.objects.get(
+                    pk=conversation_id,
+                    user=request.user,
+                )
+            except (Conversation.DoesNotExist, ValidationError, ValueError):
+                return Response(
+                    {"error": "Conversación no encontrada"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+        created_conversation = conversation is None
+        is_first_message = created_conversation or not conversation.messages.exists()
+
+        if created_conversation:
+            conversation = Conversation.objects.create(
+                user=request.user,
+                title=_conversation_title(question, guided),
+            )
+
+        # El historial se toma de la base cuando la conversación ya existe.
+        if not created_conversation:
+            chat_history = self._history_from_conversation(conversation)
+        else:
+            chat_history = []
+            for message in request.data.get("chat_history", []):
+                if message.get("role") == "user":
+                    chat_history.append(HumanMessage(content=message.get("content", "")))
+                elif message.get("role") == "assistant":
+                    chat_history.append(AIMessage(content=message.get("content", "")))
+
+        user_message = ChatMessage.objects.create(
+            conversation=conversation,
+            role=ChatMessage.Role.USER,
+            content=question,
+            metadata={"guided": True} if guided else {},
+        )
+
+        if is_first_message:
+            conversation.title = _conversation_title(question, guided)
+            conversation.save()
+
         # Verificar que Ollama está corriendo antes de cualquier otra operación
         if not _rag_system._is_ollama_running():
+            self._cleanup_failed_turn(conversation, user_message, created_conversation)
             return Response(
                 {
                     "error": "El servidor de Ollama no responde. Asegúrate de que Ollama esté abierto y corriendo en tu equipo.",
@@ -125,6 +412,7 @@ class ChatView(APIView):
         # Detectar TODOS los modelos faltantes de una sola vez
         missing = _rag_system.get_missing_models()
         if missing:
+            self._cleanup_failed_turn(conversation, user_message, created_conversation)
             if len(missing) == 1:
                 m = missing[0]
                 return Response(
@@ -155,19 +443,24 @@ class ChatView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        try:
-            # Convertir historial del frontend [{role, content}] a objetos LangChain
-            raw_history = request.data.get("chat_history", [])
-            chat_history = []
-            for msg in raw_history:
-                if msg.get("role") == "user":
-                    chat_history.append(HumanMessage(content=msg["content"]))
-                elif msg.get("role") == "assistant":
-                    chat_history.append(AIMessage(content=msg["content"]))
+        private_collection = None
+        if UserDocument.objects.filter(
+            user=request.user,
+            status=UserDocument.Status.READY,
+        ).exists():
+            private_collection = _rag_system.private_collection_name(request.user.id)
 
-            answer = _rag_system.query(question, chat_history=chat_history)
-            return Response({"answer": answer})
+        try:
+            result = _rag_system.query_with_sources(
+                question,
+                chat_history=chat_history,
+                private_collection=private_collection,
+                study_mode=preferences.student_mode,
+                guided=guided,
+                corpus_metadata=_corpus_metadata(),
+            )
         except ModelDependencyError as exc:
+            self._cleanup_failed_turn(conversation, user_message, created_conversation)
             return Response(
                 {
                     "error": str(exc),
@@ -183,14 +476,323 @@ class ChatView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         except Exception as exc:
+            self._cleanup_failed_turn(conversation, user_message, created_conversation)
             return Response(
                 {"error": str(exc)},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
+        assistant_message = ChatMessage.objects.create(
+            conversation=conversation,
+            role=ChatMessage.Role.ASSISTANT,
+            content=result["answer"],
+            sources=result.get("sources", []),
+            next_steps=result.get("next_steps", []),
+            metadata={"guided": guided, "study_mode": preferences.student_mode},
+        )
+        conversation.save()
+
+        return Response({
+            "answer": assistant_message.content,
+            "sources": assistant_message.sources,
+            "next_steps": assistant_message.next_steps,
+            "conversation_id": str(conversation.id),
+            "message_id": str(assistant_message.id),
+            "title": conversation.title,
+            "guided": guided,
+            "study_mode": preferences.student_mode,
+        })
+
+
+class PreferencesView(APIView):
+    """Consulta y actualiza las preferencias del usuario autenticado."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        preferences, _ = UserPreference.objects.get_or_create(user=request.user)
+        return Response(UserPreferenceSerializer(preferences).data)
+
+    def patch(self, request):
+        preferences, _ = UserPreference.objects.get_or_create(user=request.user)
+        if "student_mode" in request.data or "studentMode" in request.data:
+            preferences.student_mode = bool(
+                request.data.get("student_mode", request.data.get("studentMode"))
+            )
+            preferences.save(update_fields=["student_mode", "updated_at"])
+        return Response(UserPreferenceSerializer(preferences).data)
+
+
+class CorpusListView(APIView):
+    """Lista el corpus compartido y sus metadatos de vigencia."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        documents = _sync_corpus_documents()
+        return Response({
+            "documents": CorpusDocumentSerializer(documents, many=True).data,
+            "canEdit": request.user.is_staff,
+        })
+
+
+class CorpusDetailView(APIView):
+    """Permite al equipo administrador registrar la vigencia de un documento."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def patch(self, request, document_id):
+        if not request.user.is_staff:
+            return Response(
+                {"error": "Solo el equipo administrador puede editar la vigencia del corpus."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            document = CorpusDocument.objects.get(pk=document_id)
+        except (CorpusDocument.DoesNotExist, ValidationError, ValueError):
+            return Response(
+                {"error": "Documento no encontrado"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        serializer = CorpusDocumentSerializer(
+            document,
+            data=request.data,
+            partial=True,
+        )
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        serializer.save()
+        return Response(serializer.data)
+
+
+class ConversationSummaryView(APIView):
+    """Genera un resumen exportable de la conversación para asesoría profesional."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, conversation_id):
+        try:
+            conversation = (
+                Conversation.objects
+                .prefetch_related("messages")
+                .get(pk=conversation_id, user=request.user)
+            )
+        except (Conversation.DoesNotExist, ValidationError, ValueError):
+            return Response(
+                {"error": "Conversación no encontrada"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        messages = list(conversation.messages.order_by("created_at"))
+        if not messages:
+            return Response(
+                {"error": "La conversación todavía no tiene mensajes."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        payload = [
+            {"role": message.role, "content": message.content}
+            for message in messages
+        ]
+        sources = _conversation_sources(conversation)
+        result = _rag_system.summarize_conversation(
+            payload,
+            sources,
+            title=conversation.title,
+        )
+
+        return Response({
+            "markdown": result["markdown"],
+            "usedLlm": result.get("used_llm", False),
+            "title": conversation.title,
+            "generatedAt": timezone.now().isoformat(),
+        })
+
+
+class ConversationDraftListView(APIView):
+    """Lista y genera borradores legales a partir de una conversación."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @staticmethod
+    def _get_conversation(request, conversation_id):
+        try:
+            return (
+                Conversation.objects
+                .prefetch_related("messages")
+                .get(pk=conversation_id, user=request.user)
+            )
+        except (Conversation.DoesNotExist, ValidationError, ValueError):
+            return None
+
+    def get(self, request, conversation_id):
+        conversation = self._get_conversation(request, conversation_id)
+        if not conversation:
+            return Response(
+                {"error": "Conversación no encontrada"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        drafts = DocumentDraft.objects.filter(
+            conversation=conversation,
+            user=request.user,
+        )
+        return Response(DocumentDraftSerializer(drafts, many=True).data)
+
+    def post(self, request, conversation_id):
+        conversation = self._get_conversation(request, conversation_id)
+        if not conversation:
+            return Response(
+                {"error": "Conversación no encontrada"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        document_type = (request.data.get("document_type") or "").strip()
+        if document_type not in DocumentDraft.Type.values:
+            return Response(
+                {"error": "Tipo de documento no válido."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        instructions = (request.data.get("instructions") or "").strip()[:2000]
+        messages = list(conversation.messages.order_by("created_at"))
+        if not messages:
+            return Response(
+                {"error": "La conversación todavía no tiene mensajes."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        payload = [
+            {"role": message.role, "content": message.content}
+            for message in messages
+        ]
+        sources = _conversation_sources(conversation)
+        result = _rag_system.generate_draft(
+            document_type,
+            instructions,
+            payload,
+            sources,
+            title=conversation.title,
+        )
+
+        draft = DocumentDraft.objects.create(
+            user=request.user,
+            conversation=conversation,
+            document_type=document_type,
+            title=(
+                f"{draft_label(document_type)} · {conversation.title}"
+            )[:200],
+            content=result["markdown"],
+            instructions=instructions,
+        )
+        return Response(
+            {
+                **DocumentDraftSerializer(draft).data,
+                "usedLlm": result.get("used_llm", False),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class DocumentDraftDetailView(APIView):
+    """Elimina un borrador propio."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def delete(self, request, draft_id):
+        try:
+            draft = DocumentDraft.objects.get(pk=draft_id, user=request.user)
+        except (DocumentDraft.DoesNotExist, ValidationError, ValueError):
+            return Response(
+                {"error": "Borrador no encontrado"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        draft.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class MessageFeedbackView(APIView):
+    """Registra o elimina la valoración de una respuesta propia."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @staticmethod
+    def _get_message(request, message_id):
+        try:
+            return ChatMessage.objects.select_related("conversation").get(
+                pk=message_id,
+                conversation__user=request.user,
+                role=ChatMessage.Role.ASSISTANT,
+            )
+        except (ChatMessage.DoesNotExist, ValidationError, ValueError):
+            return None
+
+    def post(self, request, message_id):
+        message = self._get_message(request, message_id)
+        if not message:
+            return Response(
+                {"error": "Mensaje no encontrado"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        rating = (request.data.get("rating") or "").strip()
+        if rating not in MessageFeedback.Rating.values:
+            return Response(
+                {"error": "Valoración no válida."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reason = (request.data.get("reason") or "").strip()
+        if reason and reason not in MessageFeedback.Reason.values:
+            return Response(
+                {"error": "Motivo no válido."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        source_id = (request.data.get("source_id") or request.data.get("sourceId") or "").strip()
+        if source_id:
+            valid_ids = {source.get("id") for source in message.sources or []}
+            if source_id not in valid_ids:
+                return Response(
+                    {"error": "La fuente indicada no pertenece a esta respuesta."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        if rating == MessageFeedback.Rating.HELPFUL:
+            reason = ""
+            source_id = ""
+
+        feedback, _ = MessageFeedback.objects.update_or_create(
+            message=message,
+            user=request.user,
+            defaults={
+                "rating": rating,
+                "reason": reason,
+                "source_id": source_id,
+                "comment": (request.data.get("comment") or "").strip()[:1000],
+            },
+        )
+        return Response(MessageFeedbackSerializer(feedback).data)
+
+    def delete(self, request, message_id):
+        message = self._get_message(request, message_id)
+        if not message:
+            return Response(
+                {"error": "Mensaje no encontrado"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        MessageFeedback.objects.filter(message=message, user=request.user).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def draft_label(document_type: str) -> str:
+    """Etiqueta legible para el título de un borrador."""
+    return dict(DocumentDraft.Type.choices).get(document_type, "Documento legal")
+
 
 class TrainView(APIView):
-    """Endpoint para cargar e indexar nuevos documentos legales (.pdf, .txt, .md)."""
+    """Agrega documentos al corpus legal compartido de esta instalación."""
 
     permission_classes = [permissions.IsAuthenticated]
 
@@ -204,32 +806,142 @@ class TrainView(APIView):
         uploaded_file = request.FILES["file"]
         filename = uploaded_file.name
 
-        # Validar extensión
-        if not filename.lower().endswith((".pdf", ".txt", ".md")):
+        if not filename.lower().endswith(_SUPPORTED_EXTENSIONS):
             return Response(
                 {"error": "Formato no soportado. Usa .pdf, .txt o .md"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Ruta de destino: carpeta 'data' en la raíz del proyecto
-        # Subimos 3 niveles desde views.py: core -> backend -> root
-        data_dir = Path(__file__).resolve().parent.parent.parent / "data"
-        os.makedirs(data_dir, exist_ok=True)
-
-        fs = FileSystemStorage(location=str(data_dir))
+        os.makedirs(_DATA_DIR, exist_ok=True)
+        fs = FileSystemStorage(location=str(_DATA_DIR))
         saved_filename = fs.save(filename, uploaded_file)
-        file_path = str(data_dir / saved_filename)
+        file_path = str(_DATA_DIR / saved_filename)
 
         try:
             result = _rag_system.ingest_file(file_path)
             return Response({"message": result})
         except Exception as exc:
-            # Si falla la ingesta, intentamos limpiar el archivo para no dejar basura
             if os.path.exists(file_path):
                 os.remove(file_path)
             return Response(
-                {"error": str(exc)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": str(exc)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+
+class PrivateDocumentListView(APIView):
+    """Lista y sube documentos privados del usuario autenticado."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        documents = UserDocument.objects.filter(user=request.user)
+        return Response(UserDocumentSerializer(documents, many=True).data)
+
+    def post(self, request):
+        if "file" not in request.FILES:
+            return Response(
+                {"error": "No se proporcionó ningún archivo"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        uploaded_file = request.FILES["file"]
+        filename = uploaded_file.name
+        if not filename.lower().endswith(_SUPPORTED_EXTENSIONS):
+            return Response(
+                {"error": "Formato no soportado. Usa .pdf, .txt o .md"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if uploaded_file.size > _MAX_PRIVATE_DOCUMENT_SIZE:
+            return Response(
+                {"error": "El documento supera el límite de 20 MB."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        document = UserDocument.objects.create(
+            user=request.user,
+            original_name=filename[:255],
+            size=uploaded_file.size,
+            status=UserDocument.Status.PROCESSING,
+        )
+
+        target_dir = _DATA_DIR / "private" / str(request.user.id)
+        os.makedirs(target_dir, exist_ok=True)
+        suffix = Path(filename).suffix.lower()
+        stored_name = f"{document.id}{suffix}"
+        stored_path = target_dir / stored_name
+
+        with open(stored_path, "wb") as destination:
+            for chunk in uploaded_file.chunks():
+                destination.write(chunk)
+
+        document.stored_path = str(stored_path)
+        document.save(update_fields=["stored_path"])
+
+        try:
+            chunk_count = _rag_system.ingest_private_file(
+                str(stored_path),
+                user_id=request.user.id,
+                document_id=document.id,
+                document_name=document.original_name,
+            )
+            document.chunk_count = chunk_count
+            document.status = UserDocument.Status.READY
+            document.error = ""
+            document.save(update_fields=["chunk_count", "status", "error"])
+        except Exception as exc:
+            document.status = UserDocument.Status.ERROR
+            document.error = str(exc)
+            document.save(update_fields=["status", "error"])
+            if stored_path.exists():
+                stored_path.unlink()
+            return Response(
+                {
+                    "error": f"No se pudo indexar el documento: {exc}",
+                    "document": UserDocumentSerializer(document).data,
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        return Response(
+            UserDocumentSerializer(document).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class PrivateDocumentDetailView(APIView):
+    """Elimina un documento privado y todos sus fragmentos indexados."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def delete(self, request, document_id):
+        try:
+            document = UserDocument.objects.get(
+                pk=document_id,
+                user=request.user,
+            )
+        except (UserDocument.DoesNotExist, ValidationError, ValueError):
+            return Response(
+                {"error": "Documento no encontrado"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            _rag_system.delete_private_document(request.user.id, document.id)
+        except Exception:
+            # Aunque Chroma falle, el registro y el archivo deben poder eliminarse.
+            pass
+
+        stored_path = Path(document.stored_path) if document.stored_path else None
+        if stored_path and stored_path.exists():
+            try:
+                stored_path.unlink()
+            except OSError:
+                pass
+
+        document.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class PullModelView(APIView):

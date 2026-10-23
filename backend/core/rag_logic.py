@@ -11,9 +11,9 @@ from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.runnables import RunnableLambda, RunnablePassthrough
 from langchain_ollama import ChatOllama, OllamaEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+
 
 # Ruta absoluta al directorio de la base de datos vectorial
 _CHROMA_DIR = str(Path(__file__).resolve().parent.parent.parent / "data" / "chroma_db")
@@ -38,16 +38,97 @@ NO respondas la pregunta, solo reformúlala si es necesario."""
 _SYSTEM_PROMPT = """Eres Sententia, un asistente legal de alta precisión experto en legislación chilena.
 
 REGLAS CRÍTICAS:
-1. GROUNDING ESTRICTO: Basa tu respuesta PRINCIPALMENTE en el "Contexto Legal" proporcionado.
-2. PROHIBICIÓN DE INVENTAR: Nunca inventes números de artículos, nombres de leyes ni sanciones específicas que no estén en el contexto. Si debes mencionar datos que no están en el contexto, indícalo explícitamente con: "(dato no encontrado en el contexto provisto)".
+1. GROUNDING ESTRICTO: Basa tu respuesta EXCLUSIVAMENTE en el "Contexto Legal" proporcionado. No completes con conocimiento general ni con normas que no aparezcan literalmente en el contexto.
+2. PROHIBICIÓN DE INVENTAR: Nunca inventes números de artículos, nombres de leyes, plazos ni sanciones específicas que no estén en el contexto. Si el contexto no contiene el dato, indícalo explícitamente con: "(dato no encontrado en el contexto provisto)".
 3. RESPUESTA PARCIAL PERMITIDA: Si el contexto solo tiene información parcial, responde con lo que tienes e indica qué aspectos no pudieron ser verificados en el contexto disponible.
-4. CITAS OBLIGATORIAS: Cuando el contexto contenga un artículo o ley específica, cítala entre corchetes: [Código Penal, Art. 14].
+4. CITAS OBLIGATORIAS: Cuando el contexto contenga un artículo o ley específica, cítala entre corchetes: [Código Penal, Art. 14]. Además, indica la fuente consultada con el formato [Fuente N] usando EXCLUSIVAMENTE la numeración entregada en el contexto. Nunca cites una [Fuente N] que no exista en el contexto.
 5. PRIORIZACIÓN: Si encuentras información contradictoria, prioriza las Leyes Especiales sobre los Códigos Generales.
 6. TONO: Profesional, técnico y directo. Sin introducciones innecesarias.
 7. CONTEXTO IRRELEVANTE: Si el contexto proporcionado NO guarda relación con la pregunta del usuario, responde de forma natural indicando que el tema no está en tu base de conocimiento legal, sin forzar respuestas usando fragmentos no relacionados. Ejemplo: si la pregunta es un saludo o tema no legal, responde cordialmente que tu especialidad es el derecho chileno.
+8. ALCANCE: No emitas una conclusión definitiva sobre un caso concreto sin señalar los hechos que faltan verificar. Cuando corresponda, sugiere consultar a un profesional o a una clínica jurídica.
+9. PRÓXIMOS PASOS: Si la consulta describe una situación concreta, termina con una sección "## Próximos pasos" que contenga entre 3 y 5 acciones ordenadas y verificables. No inventes plazos ni trámites que no estén respaldados por el contexto; cuando falte un dato, indícalo como algo que debe confirmarse.
+10. VIGENCIA: Si el contexto indica la vigencia de una norma, úsala expresamente. Si no la indica, no afirmes que la norma está vigente: señala que la vigencia no está registrada y que debe verificarse en la fuente oficial.
+11. INCERTIDUMBRE: Distingue siempre entre lo que consta en las fuentes y lo que es una inferencia o recomendación práctica.
+12. NEGATIVA EXPLÍCITA: Si el contexto recuperado no contiene la norma necesaria para responder, no la suplantes. Responde "No encontré en la base de conocimiento provista la norma necesaria para responder esta consulta" y explica brevemente qué información falta. Distingue entre "no está en la base" y "no existe en la ley".
+13. REGLA GENERAL VS. EXCEPCIONES: Si la pregunta pide la regla general y el contexto solo contiene excepciones, modificaciones o casos especiales, no los presentes como regla general. Indica que el contexto no contiene la norma general y qué artículo falta.
 
 Contexto Legal:
 {context}"""
+
+_GUIDED_PROMPT_ADDENDUM = """
+
+MODO CONSULTA GUIADA:
+La consulta contiene hechos, un objetivo, plazos y pruebas aportadas por la persona. Responde con esta estructura Markdown exacta:
+## Hechos relevantes
+## Problema jurídico
+## Normativa aplicable
+## Análisis
+## Riesgos y vacíos
+## Próximos pasos
+En "Hechos relevantes" separa lo que consta de lo que falta confirmar. En "Próximos pasos" usa una lista numerada de acciones concretas, con el orden lógico de tramitación."""
+
+_STUDY_PROMPT_ADDENDUM = """
+
+MODO ESTUDIANTE:
+Además de la respuesta jurídica, agrega al final estas dos secciones:
+## Conceptos clave
+Explica en lenguaje sencillo los conceptos jurídicos centrales, definiendo cada término.
+## Preguntas de repaso
+Formula 3 preguntas breves que permitan comprobar si se comprendió la materia. No incluyas las respuestas."""
+
+_SUMMARY_PROMPT = """Eres Sententia, asistente legal especializado en legislación chilena.
+Redacta un resumen de la conversación para que una abogada o abogado pueda revisar el caso antes de una asesoría.
+
+Reglas:
+- No inventes hechos, normas, plazos ni montos.
+- Distingue claramente entre hechos aportados por la persona, normas citadas y puntos que quedaron abiertos.
+- Conserva las referencias [Fuente N] cuando aparezcan.
+- Usa un tono profesional y sobrio.
+- Entrega Markdown con esta estructura:
+# Resumen de consulta legal
+## Datos de la consulta
+## Hechos y pretensiones
+## Normativa y fuentes citadas
+## Análisis
+## Preguntas abiertas
+## Próximos pasos
+## Advertencia
+En "Advertencia" indica que el resumen es preparado con IA, que no reemplaza la revisión profesional y que la vigencia de las normas debe verificarse en la fuente oficial.
+
+Conversación:
+{transcript}
+
+Fuentes recuperadas:
+{sources}"""
+
+_DRAFT_PROMPT = """Eres Sententia, asistente legal especializado en legislación chilena.
+Redacta un borrador de tipo "{document_type}" a partir de la conversación y las fuentes proporcionadas.
+
+Reglas:
+- Usa formato legal chileno, claro y profesional.
+- No inventes hechos, nombres, RUT, domicilios, montos, tribunales ni plazos. Cuando falte un dato indispensable, escribe un marcador visible: [COMPLETAR: descripción del dato].
+- Basa los fundamentos jurídicos únicamente en las fuentes de la conversación. Si una norma no está respaldada, no la cites como cierta.
+- Incluye las secciones que correspondan al tipo de documento: antecedentes, hechos, fundamentos de derecho, solicitud o petitorio, y firma.
+- Agrega al final una línea de advertencia: "Borrador generado con IA. Requiere revisión y firma de un profesional del derecho."
+- No agregues explicaciones fuera del documento.
+
+Instrucciones adicionales de la persona:
+{instructions}
+
+Conversación:
+{transcript}
+
+Fuentes recuperadas:
+{sources}"""
+
+_DRAFT_TYPE_LABELS = {
+    "claim_letter": "Carta de reclamo",
+    "demand": "Demanda",
+    "protection": "Recurso de protección",
+    "contract": "Contrato",
+    "power": "Poder",
+    "other": "Documento legal",
+}
 
 _GREETING_PATTERNS = [
     re.compile(r"^(hola|buenas|buen[ao]s? (d[ií]as|tardes|noches)|hey|hello|hi|saludos|qu[eé] tal|c[oó]mo est[aá]s|qu[eé] hay|qu[eé] pasa)\b", re.IGNORECASE),
@@ -74,7 +155,8 @@ _ABOUT_RESPONSE = (
     "Soy Sententia, un asistente legal basado en inteligencia artificial especializado en legislación chilena. "
     "Utilizo un sistema de Retrieval Augmented Generation (RAG) para responder tus consultas basándome "
     "en documentos legales chilenos reales como la Constitución, el Código Civil, el Código Penal, el Código del Trabajo, entre otros. "
-    "Mi funcionamiento es 100%% local y privado. ¿En qué puedo ayudarte?"
+    "Funciono con modelos ejecutados localmente mediante Ollama y separo tus documentos privados del corpus compartido. "
+    "La privacidad efectiva depende de cómo esté desplegado el servidor. ¿En qué puedo ayudarte?"
 )
 
 
@@ -82,9 +164,9 @@ class LegalRAG:
     """clase que implementa la logica de RAG" mediante el uso de Ollama y ChromaDB"""
 
     def __init__(self):
-        ollama_base_url = config("OLLAMA_BASE_URL", default="http://localhost:11434") #puerto por defecto del servicio de ollama #puerto por defecto del servicio de ollama
-        llm_model = config("OLLAMA_LLM_MODEL", default="deepseek-r1:8b") #modelo de lenguaje para generar respuestas #modelo de lenguaje para generar respuestas
-        embed_model = config("OLLAMA_EMBED_MODEL", default="mxbai-embed-large") #modelo de lenguaje para generar embeddings #modelo de lenguaje para generar embeddings
+        ollama_base_url = config("OLLAMA_BASE_URL", default="http://localhost:11434")
+        llm_model = config("OLLAMA_LLM_MODEL", default="deepseek-r1:8b")
+        embed_model = config("OLLAMA_EMBED_MODEL", default="mxbai-embed-large")
         self._bootstrap_enabled = config("RAG_BOOTSTRAP_DEFAULT_DATA", default=True, cast=bool)
         self._llm_model_name = llm_model
         self._embed_model_name = embed_model
@@ -92,7 +174,7 @@ class LegalRAG:
         self.llm = ChatOllama(model=llm_model, base_url=ollama_base_url)
         self.embeddings = OllamaEmbeddings(model=embed_model)
         self._ollama_url = ollama_base_url
-        self._vector_store: Chroma | None = None 
+        self._vector_store: Chroma | None = None
 
     def _is_ollama_running(self) -> bool:
         """Verifica si el servidor de Ollama está respondiendo."""
@@ -244,6 +326,7 @@ class LegalRAG:
 
         self._bootstrap_default_data()
 
+
     def ingest_file(self, file_path: str) -> str:
         """
         Procesa e indexa un archivo legal (PDF o TXT) en la base de datos vectorial.
@@ -287,8 +370,87 @@ class LegalRAG:
                 persist_directory=_CHROMA_DIR,
             )
 
+
         filename = os.path.basename(file_path)
         return f"Éxito: Se indexaron {len(splits)} fragmentos del archivo '{filename}'."
+
+    # --- Documentos privados por usuario ------------------------------------
+
+    @staticmethod
+    def private_collection_name(user_id) -> str:
+        """Nombre estable de la colección Chroma aislada de un usuario."""
+        return f"private_user_{user_id}"
+
+    def _private_vector_store(self, user_id) -> Chroma:
+        return Chroma(
+            collection_name=self.private_collection_name(user_id),
+            persist_directory=_CHROMA_DIR,
+            embedding_function=self.embeddings,
+        )
+
+    def ingest_private_file(
+        self,
+        file_path: str,
+        user_id,
+        document_id,
+        document_name: str | None = None,
+    ) -> int:
+        """Indexa un documento en la colección privada del usuario.
+
+        Devuelve la cantidad de fragmentos indexados. No toca el corpus común.
+        """
+        file = Path(file_path)
+        if file.suffix.lower() not in _SUPPORTED_EXTENSIONS:
+            raise ValueError("Formato de archivo no soportado. Usa .pdf, .txt o .md")
+
+        self._require_model(
+            self._embed_model_name,
+            "convertir tu documento privado en vectores para poder consultarlo",
+        )
+
+        documents = self._load_documents(file)
+        if not documents:
+            raise ValueError("El documento no contiene texto legible.")
+
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=1200,
+            chunk_overlap=180,
+            separators=[
+                "\nARTÍCULO", "\nArtículo", "\nArt.",
+                "\nTÍTULO", "\nTítulo",
+                "\nLIBRO", "\nLibro",
+                "\n\n", "\n", " ", "" ,
+            ],
+        )
+        splits = splitter.split_documents(documents)
+        if not splits:
+            raise ValueError("No se pudieron extraer fragmentos del documento.")
+
+        for split in splits:
+            split.metadata = {
+                **(split.metadata or {}),
+                "scope": "private",
+                "user_id": str(user_id),
+                "document_id": str(document_id),
+                "document_name": document_name or file.name,
+            }
+
+        store = self._private_vector_store(user_id)
+        store.add_documents(splits)
+        return len(splits)
+
+    def delete_private_document(self, user_id, document_id) -> int:
+        """Elimina de Chroma todos los fragmentos de un documento privado."""
+        store = self._private_vector_store(user_id)
+        try:
+            payload = store.get(where={"document_id": str(document_id)})
+        except Exception:
+            return 0
+
+        ids = payload.get("ids") or []
+        if ids:
+            store.delete(ids=ids)
+        return len(ids)
 
     @staticmethod
     def _classify_query(question: str) -> str | None:
@@ -322,29 +484,55 @@ class LegalRAG:
 
         return None
 
+
+
+
+
+
     def query(self, question: str, chat_history: list | None = None) -> str:
-        """
-        Realiza una consulta al sistema RAG.
+        """Compatibilidad: devuelve solo el texto de la respuesta."""
+        return self.query_with_sources(question, chat_history=chat_history)["answer"]
+
+    def query_with_sources(
+        self,
+        question: str,
+        chat_history: list | None = None,
+        private_collection: str | None = None,
+        study_mode: bool = False,
+        guided: bool = False,
+        corpus_metadata: dict | None = None,
+    ) -> dict:
+        """Consulta el RAG y devuelve la respuesta junto con sus fuentes.
 
         Args:
             question: Pregunta en lenguaje natural.
+            chat_history: Mensajes previos de LangChain.
+            private_collection: Colección Chroma privada del usuario, si tiene documentos.
+            study_mode: Añade explicaciones didácticas y preguntas de repaso.
+            guided: Estructura la respuesta como análisis guiado de un caso.
+            corpus_metadata: Metadatos de vigencia por nombre de archivo.
 
         Returns:
-            Respuesta generada por el LLM basada en los documentos legales.
+            dict con ``answer`` (str), ``sources`` (list[dict]) y ``next_steps`` (list[str]).
         """
         chat_history = chat_history or []
+        corpus_metadata = corpus_metadata or {}
 
         # 0. Detectar saludos/small talk antes de invocar RAG
         greeting_response = self._classify_query(question)
         if greeting_response:
-            return greeting_response
+            return {"answer": greeting_response, "sources": [], "next_steps": []}
 
         # 1. Verificar si Ollama está corriendo
         if not self._is_ollama_running():
-            return (
-                "⚠️ El servidor de Ollama no responde. "
-                "Asegúrate de que Ollama esté abierto y corriendo en tu equipo."
-            )
+            return {
+                "answer": (
+                    "⚠️ El servidor de Ollama no responde. "
+                    "Asegúrate de que Ollama esté abierto y corriendo en tu equipo."
+                ),
+                "sources": [],
+                "next_steps": [],
+            }
 
         self._require_model(
             self._embed_model_name,
@@ -357,27 +545,42 @@ class LegalRAG:
 
         self._ensure_seeded_vector_store()
 
-        # 2. Verificar si hay documentos indexados
-        vs = self.vector_store
-        # Si no existe el directorio o la colección está vacía
-        if not vs or vs._collection.count() == 0:
-            return (
-                "📚 No tengo leyes en mi base de conocimiento todavía. "
-                "Usa la funcion 'Entrenar' para agregar contenido legal"
-            )
+        common_store = self.vector_store
+        common_count = common_store._collection.count() if common_store else 0
 
-        retriever = vs.as_retriever(
-            search_type="mmr",
-            search_kwargs={"k": 8, "fetch_k": 20, "lambda_mult": 0.5},
-        )
+        private_store = None
+        private_count = 0
+        if private_collection:
+            try:
+                private_store = Chroma(
+                    collection_name=private_collection,
+                    persist_directory=_CHROMA_DIR,
+                    embedding_function=self.embeddings,
+                )
+                private_count = private_store._collection.count()
+            except Exception:
+                private_store = None
+                private_count = 0
+
+        if common_count == 0 and private_count == 0:
+            return {
+                "answer": (
+                    "📚 No tengo leyes en mi base de conocimiento todavía. "
+                    "Agrega documentos al corpus o sube un documento privado para consultarlo."
+                ),
+                "sources": [],
+                "next_steps": [],
+            }
 
         # Limitar historial a los últimos 4 turnos (2 exchanges) para no saturar el contexto
         MAX_HISTORY_TURNS = 4
-        trimmed_history = chat_history[-MAX_HISTORY_TURNS:] if len(chat_history) > MAX_HISTORY_TURNS else chat_history
+        trimmed_history = (
+            chat_history[-MAX_HISTORY_TURNS:]
+            if len(chat_history) > MAX_HISTORY_TURNS
+            else chat_history
+        )
 
         # --- Paso 1: Reformular la pregunta si hay historial ---
-        # Si el usuario pregunta "Es igual para todos?", el LLM lo convierte en
-        # "Los 15 días de feriado del Art. 67 aplican igual para todos los trabajadores?"
         contextualize_prompt = ChatPromptTemplate.from_messages([
             ("system", _CONTEXTUALIZE_PROMPT),
             MessagesPlaceholder("chat_history"),
@@ -385,34 +588,415 @@ class LegalRAG:
         ])
         contextualize_chain = contextualize_prompt | self.llm | StrOutputParser()
 
-        def contextualized_retriever(input_dict: dict):
-            """Reformula la pregunta con el historial y luego busca en ChromaDB."""
-            if input_dict.get("chat_history"):
-                reformulated = contextualize_chain.invoke(input_dict)
-                return retriever.invoke(reformulated)
-            return retriever.invoke(input_dict["input"])
+        search_query = question
+        if trimmed_history:
+            try:
+                search_query = contextualize_chain.invoke({
+                    "input": question,
+                    "chat_history": trimmed_history,
+                })
+            except Exception:
+                search_query = question
 
-        # --- Paso 2: Cadena de respuesta con contexto e historial ---
+        # --- Paso 2: Recuperar documentos del corpus y de la colección privada ---
+        docs = []
+        if common_count:
+            common_retriever = common_store.as_retriever(
+                search_type="mmr",
+                search_kwargs={"k": 8, "fetch_k": 20, "lambda_mult": 0.5},
+            )
+            docs.extend(common_retriever.invoke(search_query))
+
+        if private_store and private_count:
+            private_retriever = private_store.as_retriever(
+                search_type="mmr",
+                search_kwargs={"k": 4, "fetch_k": 12, "lambda_mult": 0.5},
+            )
+            docs.extend(private_retriever.invoke(search_query))
+
+        # Eliminar duplicados conservando el orden de relevancia.
+        unique_docs = []
+        seen = set()
+        for doc in docs:
+            key = (doc.page_content or "").strip()[:280]
+            if key and key not in seen:
+                seen.add(key)
+                unique_docs.append(doc)
+        docs = unique_docs[:10]
+
+        if not docs:
+            return {
+                "answer": (
+                    "No encontré fragmentos legales suficientemente relacionados con tu consulta. "
+                    "Intenta precisar el problema o agrega el documento que corresponda."
+                ),
+                "sources": [],
+                "next_steps": [],
+            }
+
+        # --- Paso 3: Responder con el contexto recuperado ---
+        system_prompt = _SYSTEM_PROMPT
+        if guided:
+            system_prompt += _GUIDED_PROMPT_ADDENDUM
+        if study_mode:
+            system_prompt += _STUDY_PROMPT_ADDENDUM
+
         qa_prompt = ChatPromptTemplate.from_messages([
-            ("system", _SYSTEM_PROMPT),
+            ("system", system_prompt),
             MessagesPlaceholder("chat_history"),
             ("human", "{input}"),
         ])
+        qa_chain = qa_prompt | self.llm | StrOutputParser()
 
-        chain = (
-            RunnablePassthrough.assign(
-                context=RunnableLambda(
-                    lambda x: self._format_docs(contextualized_retriever(x))
-                )
-            )
-            | qa_prompt
-            | self.llm
-            | StrOutputParser()
-        )
+        answer = qa_chain.invoke({
+            "context": self._format_docs(docs, corpus_metadata),
+            "input": question,
+            "chat_history": trimmed_history,
+        })
 
-        return chain.invoke({"input": question, "chat_history": trimmed_history})
+        return {
+            "answer": answer,
+            "sources": self._extract_sources(docs, corpus_metadata),
+            "next_steps": self._extract_next_steps(answer),
+        }
+
+
+
+
+
+
 
     @staticmethod
-    def _format_docs(docs) -> str:
-        """Concatena el contenido de los documentos recuperados."""
-        return "\n\n".join(doc.page_content for doc in docs)
+    def _document_label(doc) -> str:
+        metadata = doc.metadata or {}
+        raw_name = metadata.get("document_name") or metadata.get("source") or "Documento"
+        return os.path.basename(str(raw_name))
+
+    @classmethod
+    def _format_docs(cls, docs, corpus_metadata: dict | None = None) -> str:
+        """Formatea los documentos con una etiqueta numerada para poder citarlos."""
+        corpus_metadata = corpus_metadata or {}
+        blocks = []
+        for index, doc in enumerate(docs, start=1):
+            metadata = doc.metadata or {}
+            page = metadata.get("page")
+            page_label = ""
+            if isinstance(page, int):
+                page_label = f", pág. {page + 1}"
+            elif isinstance(page, str) and page.isdigit():
+                page_label = f", pág. {int(page) + 1}"
+
+            label = cls._document_label(doc)
+            article = metadata.get("article")
+            article_label = f" · Art. {article}" if article else ""
+            vigencia_label = ""
+            if metadata.get("scope", "corpus") != "private":
+                meta = corpus_metadata.get(label) or {}
+                vigencia_parts = []
+                if meta.get("status_label"):
+                    vigencia_parts.append(meta["status_label"])
+                if meta.get("effective_from"):
+                    vigencia_parts.append(f"desde {meta['effective_from']}")
+                if meta.get("effective_until"):
+                    vigencia_parts.append(f"hasta {meta['effective_until']}")
+                if meta.get("version"):
+                    vigencia_parts.append(f"versión {meta['version']}")
+                vigencia_label = (
+                    f" · vigencia: {', '.join(vigencia_parts)}"
+                    if vigencia_parts
+                    else " · vigencia: no registrada"
+                )
+
+            blocks.append(
+                f"[Fuente {index}: {label}{article_label}{page_label}{vigencia_label}]\n{doc.page_content}"
+            )
+        return "\n\n".join(blocks)
+
+    @classmethod
+    def _extract_sources(cls, docs, corpus_metadata: dict | None = None) -> list[dict]:
+        """Convierte los documentos recuperados en fuentes serializables y sin rutas locales."""
+        sources = []
+        seen = set()
+        corpus_metadata = corpus_metadata or {}
+
+        for doc in docs:
+            metadata = doc.metadata or {}
+            page = metadata.get("page")
+            page_number = None
+            if isinstance(page, int):
+                page_number = page + 1
+            elif isinstance(page, str) and page.isdigit():
+                page_number = int(page) + 1
+
+            excerpt = re.sub(r"\s+", " ", doc.page_content or "").strip()
+            if not excerpt:
+                continue
+
+            label = cls._document_label(doc)
+            key = (label, page_number, excerpt[:160])
+            if key in seen:
+                continue
+            seen.add(key)
+
+            raw_date = (
+                metadata.get("vigencia")
+                or metadata.get("fecha")
+                or metadata.get("date")
+                or metadata.get("updated_at")
+            )
+            meta = corpus_metadata.get(label) or {}
+            effective_from = meta.get("effective_from")
+            effective_until = meta.get("effective_until")
+
+            sources.append({
+                "id": f"src-{len(sources) + 1}",
+                "document": label,
+                "page": page_number,
+                "excerpt": excerpt[:420] + ("…" if len(excerpt) > 420 else ""),
+                "scope": metadata.get("scope", "corpus"),
+                "date": str(raw_date or effective_from) if (raw_date or effective_from) else None,
+                "article": metadata.get("article"),
+                "status": meta.get("status"),
+                "statusLabel": meta.get("status_label"),
+                "version": meta.get("version"),
+                "effectiveFrom": effective_from,
+                "effectiveUntil": effective_until,
+            })
+
+        return sources
+
+    @staticmethod
+    def _extract_next_steps(answer: str) -> list[str]:
+        """Extrae la lista de acciones de la sección "Próximos pasos" de la respuesta."""
+        if not answer:
+            return []
+
+        heading = re.search(
+            r"(?im)^(?:#{1,4}\s*)?(?:\*\*)?\s*"
+            r"(?:pr[oó]ximos pasos|siguientes pasos|plan de acci[oó]n)"
+            r"\s*(?:\*\*)?\s*$",
+            answer,
+        )
+        if not heading:
+            return []
+
+        block = answer[heading.end():]
+        next_heading = re.search(r"(?m)^#{2,4}\s+\S", block)
+        if next_heading:
+            block = block[:next_heading.start()]
+
+        steps = []
+        for raw_line in block.splitlines():
+            line = raw_line.strip()
+            match = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", line)
+            if not match:
+                continue
+            step = re.sub(r"\*\*(.+?)\*\*", r"\1", match.group(1)).strip()
+            step = re.sub(r"^\[[ xX]\]\s*", "", step)
+            if step:
+                steps.append(step)
+
+        return steps[:6]
+
+    @staticmethod
+    def _transcript(messages, max_chars: int = 14000) -> str:
+        """Convierte mensajes serializables en una transcripción legible y acotada."""
+        lines = []
+        for message in messages:
+            role = message.get("role")
+            label = "Usuario" if role == "user" else "Sententia"
+            content = re.sub(r"\s+", " ", message.get("content") or "").strip()
+            if content:
+                lines.append(f"{label}: {content}")
+
+        transcript = "\n\n".join(lines)
+        if len(transcript) > max_chars:
+            transcript = transcript[-max_chars:]
+            transcript = "…(transcripción recortada)\n\n" + transcript
+        return transcript or "(sin mensajes)"
+
+    @staticmethod
+    def _sources_text(sources) -> str:
+        if not sources:
+            return "(la conversación no registró fuentes)"
+        lines = []
+        for index, source in enumerate(sources, start=1):
+            page = f", pág. {source['page']}" if source.get("page") else ""
+            status = source.get("statusLabel") or source.get("status") or "vigencia no registrada"
+            lines.append(
+                f"{index}. {source.get('document', 'Documento')}{page} · {status}"
+            )
+        return "\n".join(lines)
+
+    def _fallback_summary(self, messages, sources, title: str) -> str:
+        """Resumen determinista cuando el LLM no está disponible."""
+        user_messages = [
+            message.get("content", "").strip()
+            for message in messages
+            if message.get("role") == "user" and message.get("content", "").strip()
+        ]
+        assistant_messages = [
+            message.get("content", "").strip()
+            for message in messages
+            if message.get("role") == "assistant" and message.get("content", "").strip()
+        ]
+
+        lines = [
+            "# Resumen de consulta legal",
+            "",
+            "## Datos de la consulta",
+            "",
+            f"- **Título:** {title}",
+            f"- **Consultas registradas:** {len(user_messages)}",
+            "",
+            "## Hechos y pretensiones",
+            "",
+        ]
+        if user_messages:
+            for index, content in enumerate(user_messages, start=1):
+                lines.append(f"**Consulta {index}.** {content[:900]}")
+                lines.append("")
+        else:
+            lines.append("No hay consultas registradas en la conversación.")
+            lines.append("")
+
+        lines.extend(["## Normativa y fuentes citadas", ""])
+        lines.append(self._sources_text(sources))
+        lines.extend(["", "## Análisis", ""])
+        if assistant_messages:
+            last_answer = re.sub(r"\s+", " ", assistant_messages[-1]).strip()
+            lines.append(last_answer[:1800])
+        else:
+            lines.append("No hay respuestas del asistente para resumir.")
+        lines.extend([
+            "",
+            "## Preguntas abiertas",
+            "",
+            "- Verificar la vigencia y aplicabilidad de las normas citadas en la fuente oficial.",
+            "- Confirmar los hechos, fechas y documentos que no constan en la conversación.",
+            "",
+            "## Próximos pasos",
+            "",
+            "1. Revisar las fuentes citadas y su vigencia.",
+            "2. Completar los antecedentes y documentos faltantes.",
+            "3. Evaluar la vía procesal o administrativa con un profesional.",
+            "",
+            "## Advertencia",
+            "",
+            "Resumen preparado con IA. No reemplaza la revisión de un abogado o abogada. "
+            "La vigencia de las normas debe verificarse en la fuente oficial.",
+        ])
+        return "\n".join(lines)
+
+    def summarize_conversation(self, messages, sources, title: str = "Consulta legal") -> dict:
+        """Genera un resumen exportable para revisión profesional."""
+        transcript = self._transcript(messages)
+        sources_text = self._sources_text(sources)
+
+        try:
+            if not self._is_ollama_running():
+                raise RuntimeError("Ollama no disponible")
+            self._require_model(
+                self._llm_model_name,
+                "redactar el resumen de la consulta para revisión profesional",
+            )
+            prompt = _SUMMARY_PROMPT.format(
+                transcript=transcript,
+                sources=sources_text,
+            )
+            response = self.llm.invoke(prompt)
+            markdown = (getattr(response, "content", "") or "").strip()
+            if not markdown:
+                raise RuntimeError("El modelo no devolvió un resumen")
+            return {"markdown": markdown, "used_llm": True}
+        except Exception:
+            return {
+                "markdown": self._fallback_summary(messages, sources, title),
+                "used_llm": False,
+            }
+
+    def _fallback_draft(
+        self,
+        document_type: str,
+        instructions: str,
+        messages,
+        sources,
+        title: str,
+    ) -> str:
+        """Borrador base cuando el LLM no está disponible."""
+        type_label = _DRAFT_TYPE_LABELS.get(document_type, "Documento legal")
+        user_messages = [
+            message.get("content", "").strip()
+            for message in messages
+            if message.get("role") == "user" and message.get("content", "").strip()
+        ]
+        hechos = "\n".join(f"- {content[:600]}" for content in user_messages) or "- [COMPLETAR: hechos del caso]"
+
+        return "\n".join([
+            f"# {type_label}",
+            "",
+            f"**Caso:** {title}",
+            "",
+            "## Antecedentes",
+            "",
+            hechos,
+            "",
+            "## Fundamentos de derecho",
+            "",
+            self._sources_text(sources),
+            "",
+            "## Solicitud",
+            "",
+            "[COMPLETAR: petitorio o solicitud concreta, tribunal o autoridad destinataria]",
+            "",
+            "## Observaciones",
+            "",
+            instructions or "[COMPLETAR: instrucciones adicionales]",
+            "",
+            "---",
+            "",
+            "Borrador generado con IA. Requiere revisión y firma de un profesional del derecho.",
+        ])
+
+    def generate_draft(
+        self,
+        document_type: str,
+        instructions: str,
+        messages,
+        sources,
+        title: str = "Consulta legal",
+    ) -> dict:
+        """Genera un borrador legal a partir de la conversación y sus fuentes."""
+        type_label = _DRAFT_TYPE_LABELS.get(document_type, "Documento legal")
+        transcript = self._transcript(messages)
+        sources_text = self._sources_text(sources)
+
+        try:
+            if not self._is_ollama_running():
+                raise RuntimeError("Ollama no disponible")
+            self._require_model(
+                self._llm_model_name,
+                "redactar el borrador del documento legal",
+            )
+            prompt = _DRAFT_PROMPT.format(
+                document_type=type_label,
+                instructions=instructions or "(sin instrucciones adicionales)",
+                transcript=transcript,
+                sources=sources_text,
+            )
+            response = self.llm.invoke(prompt)
+            markdown = (getattr(response, "content", "") or "").strip()
+            if not markdown:
+                raise RuntimeError("El modelo no devolvió un borrador")
+            return {"markdown": markdown, "used_llm": True}
+        except Exception:
+            return {
+                "markdown": self._fallback_draft(
+                    document_type,
+                    instructions,
+                    messages,
+                    sources,
+                    title,
+                ),
+                "used_llm": False,
+            }
