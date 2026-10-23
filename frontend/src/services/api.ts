@@ -1,5 +1,20 @@
 import axios from 'axios';
-import type { AuthResponse, ChatHistoryMessage, PullProgressEvent } from '../types';
+import type {
+  ApiConversation,
+  AuthResponse,
+  ChatHistoryMessage,
+  ChatResponse,
+  CorpusDocument,
+  CorpusResponse,
+  DocumentDraft,
+  DraftType,
+  FeedbackPayload,
+  MessageFeedback,
+  PullProgressEvent,
+  SummaryResponse,
+  UserDocument,
+  UserPreferences,
+} from '../types';
 
 const API_BASE_URL: string = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
@@ -57,11 +72,84 @@ export const healthService = {
 };
 
 export const chatService = {
-  sendMessage: (question: string, chatHistory: ChatHistoryMessage[] = []) =>
-    apiClient.post<{ answer: string }>('/api/chat/', {
+  sendMessage: (
+    question: string,
+    chatHistory: ChatHistoryMessage[] = [],
+    conversationId?: string,
+    options: { guided?: boolean } = {},
+  ) =>
+    apiClient.post<ChatResponse>('/api/chat/', {
       question,
       chat_history: chatHistory,
+      ...(conversationId ? { conversation_id: conversationId } : {}),
+      ...(options.guided ? { guided: true } : {}),
     }),
+
+  listConversations: () =>
+    apiClient.get<ApiConversation[]>('/api/conversations/'),
+
+  getConversation: (id: string) =>
+    apiClient.get<ApiConversation>(`/api/conversations/${id}/`),
+
+  updateConversation: (
+    id: string,
+    data: { title?: string; is_pinned?: boolean; is_hidden?: boolean },
+  ) => apiClient.patch<ApiConversation>(`/api/conversations/${id}/`, data),
+
+  deleteConversation: (id: string) =>
+    apiClient.delete(`/api/conversations/${id}/`),
+
+  listDocuments: () =>
+    apiClient.get<UserDocument[]>('/api/documents/'),
+
+  uploadDocument: (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return apiClient.post<UserDocument>('/api/documents/', formData);
+  },
+
+  deleteDocument: (id: string) =>
+    apiClient.delete(`/api/documents/${id}/`),
+
+  getPreferences: () =>
+    apiClient.get<UserPreferences>('/api/preferences/'),
+
+  updatePreferences: (data: { student_mode?: boolean }) =>
+    apiClient.patch<UserPreferences>('/api/preferences/', data),
+
+  listCorpus: () =>
+    apiClient.get<CorpusResponse>('/api/corpus/'),
+
+  updateCorpusDocument: (
+    id: string,
+    data: {
+      status?: string;
+      version?: string;
+      effectiveFrom?: string | null;
+      effectiveUntil?: string | null;
+      notes?: string;
+    },
+  ) => apiClient.patch<CorpusDocument>(`/api/corpus/${id}/`, data),
+
+  summarizeConversation: (id: string) =>
+    apiClient.post<SummaryResponse>(`/api/conversations/${id}/summary/`),
+
+  listDrafts: (conversationId: string) =>
+    apiClient.get<DocumentDraft[]>(`/api/conversations/${conversationId}/drafts/`),
+
+  createDraft: (
+    conversationId: string,
+    data: { document_type: DraftType; instructions?: string },
+  ) => apiClient.post<DocumentDraft>(`/api/conversations/${conversationId}/drafts/`, data),
+
+  deleteDraft: (id: string) =>
+    apiClient.delete(`/api/drafts/${id}/`),
+
+  sendFeedback: (messageId: string, payload: FeedbackPayload) =>
+    apiClient.post<MessageFeedback>(`/api/messages/${messageId}/feedback/`, payload),
+
+  deleteFeedback: (messageId: string) =>
+    apiClient.delete(`/api/messages/${messageId}/feedback/`),
 
   train: (file: File) => {
     const formData = new FormData();

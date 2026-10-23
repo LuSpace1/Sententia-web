@@ -1,22 +1,35 @@
 import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
-import { Menu, Search, X, FileText, EyeOff } from 'lucide-react';
+import {
+  Menu, Search, X, FileText, EyeOff, Settings, SquarePen,
+  PanelLeftOpen, Scale, Building2, House,
+  Briefcase, ShieldCheck, Database, Paperclip, ClipboardList,
+  ListChecks, GraduationCap,
+} from 'lucide-react';
 import { chatService, healthService } from '../services/api';
-import { generateId } from '../utils';
+import { downloadMarkdown, generateId } from '../utils';
 import ChatSidebar from '../components/ChatSidebar';
 import ChatMessages from '../components/ChatMessages';
 import ChatInput from '../components/ChatInput';
 import SettingsModal from '../components/SettingsModal';
+import DocumentsModal from '../components/DocumentsModal';
+import GuidedConsultationModal from '../components/GuidedConsultationModal';
+import CaseToolsModal from '../components/CaseToolsModal';
+import type { CaseToolsTab } from '../components/CaseToolsModal';
 import CustomAlert from '../components/CustomAlert';
 import type {
+  ApiConversation,
   Chat as ChatType,
+  FeedbackPayload,
   Message,
   DownloadState,
   CustomAlert as CustomAlertType,
   ModelPrompt,
 } from '../types';
 
+const LOCAL_CHAT_PREFIX = 'local-';
+
 const createInitialChat = (): ChatType => ({
-  id: generateId(),
+  id: `${LOCAL_CHAT_PREFIX}${generateId()}`,
   title: 'Nueva Consulta Legal',
   isPinned: false,
   isHidden: false,
@@ -25,11 +38,64 @@ const createInitialChat = (): ChatType => ({
   messages: [],
 });
 
+const isPersistedChat = (id: string) => !id.startsWith(LOCAL_CHAT_PREFIX);
+
+const mapApiConversation = (conversation: ApiConversation): ChatType => ({
+  id: conversation.id,
+  title: conversation.title,
+  isPinned: conversation.isPinned,
+  isHidden: conversation.isHidden,
+  createdAt: conversation.createdAt,
+  updatedAt: conversation.updatedAt,
+  messages: conversation.messages.map((message) => ({
+    id: message.id,
+    role: message.role,
+    content: message.content,
+    sources: message.sources ?? [],
+    nextSteps: message.nextSteps ?? [],
+    metadata: message.metadata ?? {},
+    feedback: message.feedback ?? null,
+    createdAt: message.createdAt,
+  })),
+});
+
+const chatMatchesQuery = (chat: ChatType, query: string) => {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return true;
+  return (
+    chat.title.toLowerCase().includes(normalized) ||
+    chat.messages.some(message => message.content.toLowerCase().includes(normalized))
+  );
+};
+
 const SUGGESTIONS = [
-  '¿Qué dice el Artículo 19 sobre la libertad de expresión?',
-  'Explícame los requisitos para formar una sociedad',
-  '¿Cuáles son mis derechos como arrendatario?',
+  {
+    title: 'Libertad de expresión',
+    desc: 'Qué garantiza el Artículo 19',
+    prompt: '¿Qué dice el Artículo 19 sobre la libertad de expresión?',
+    icon: Scale,
+  },
+  {
+    title: 'Formar una sociedad',
+    desc: 'Requisitos y pasos legales',
+    prompt: 'Explícame los requisitos para formar una sociedad',
+    icon: Building2,
+  },
+  {
+    title: 'Derechos del arrendatario',
+    desc: 'Obligaciones y protección legal',
+    prompt: '¿Cuáles son mis derechos como arrendatario?',
+    icon: House,
+  },
+  {
+    title: 'Despido injustificado',
+    desc: 'Causales e indemnizaciones',
+    prompt: '¿Qué indemnización corresponde por un despido injustificado?',
+    icon: Briefcase,
+  },
 ];
+
+type SettingsTab = 'general' | 'train' | 'customization' | 'hidden';
 
 const SIDEBAR_WIDTH = 280;
 
@@ -49,9 +115,64 @@ export default function Chat() {
   const [renameModal, setRenameModal] = useState<{ id: string } | null>(null);
   const [renameBuffer, setRenameBuffer] = useState('');
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [isDocumentsOpen, setIsDocumentsOpen] = useState(false);
+  const [privateDocCount, setPrivateDocCount] = useState(0);
+  const [isGuidedOpen, setIsGuidedOpen] = useState(false);
+  const [guidedMode, setGuidedMode] = useState(false);
+  const [studentMode, setStudentMode] = useState(false);
+  const [caseTools, setCaseTools] = useState<{ chatId: string; tab: CaseToolsTab } | null>(null);
   const [customAlert, setCustomAlert] = useState<CustomAlertType | null>(null);
   const [ollamaOnline, setOllamaOnline] = useState(false);
   const downloadAbortRefs = useRef<Record<string, AbortController>>({});
+
+  const openSettings = useCallback((tab: SettingsTab = 'general') => {
+    setSettingsTab(tab);
+    setIsSettingsOpen(true);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    chatService.listConversations()
+      .then(({ data }) => {
+        if (cancelled) return;
+        const loaded = data.map(mapApiConversation);
+        if (loaded.length > 0) {
+          setChats(loaded);
+          setActiveChatId(loaded[0].id);
+        }
+      })
+      .catch(() => {
+        // Sin conexión se conserva el chat local; el usuario puede seguir escribiendo.
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    chatService.listDocuments()
+      .then(({ data }) => {
+        if (!cancelled) {
+          setPrivateDocCount(data.filter(document => document.status === 'ready').length);
+        }
+      })
+      .catch(() => {
+        // El contador es informativo; no bloquea el chat.
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    chatService.getPreferences()
+      .then(({ data }) => {
+        if (!cancelled) setStudentMode(Boolean(data.studentMode));
+      })
+      .catch(() => {
+        // La preferencia es opcional; el chat sigue funcionando sin ella.
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -63,9 +184,21 @@ export default function Chat() {
 
   const activeChat = chats.find(c => c.id === activeChatId) || chats[0];
   const messages = useMemo(() => activeChat?.messages || [], [activeChat?.messages]);
+  const caseToolsChat = useMemo(
+    () => (caseTools ? chats.find(chat => chat.id === caseTools.chatId) ?? null : null),
+    [caseTools, chats],
+  );
+  const searchResults = useMemo(
+    () => chats.filter(chat => !chat.isHidden && chatMatchesQuery(chat, searchQuery)),
+    [chats, searchQuery],
+  );
+  const hiddenResults = useMemo(
+    () => chats.filter(chat => chat.isHidden && chatMatchesQuery(chat, hiddenSearchQuery)),
+    [chats, hiddenSearchQuery],
+  );
 
   const handleNewChat = useCallback(() => {
-    if (activeChat.messages.length <= 1 && activeChat.title === 'Nueva Consulta Legal') {
+    if (activeChat.messages.length === 0 && activeChat.title === 'Nueva Consulta Legal') {
       setIsSearchMode(false);
       return;
     }
@@ -76,6 +209,26 @@ export default function Chat() {
     if (window.innerWidth <= 860) setIsMobileOpen(false);
   }, [activeChat]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setIsSearchMode(true);
+        setIsHiddenMode(false);
+      }
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'o') {
+        event.preventDefault();
+        handleNewChat();
+      }
+      if (event.key === 'Escape') {
+        setIsSearchMode(false);
+        setSearchQuery('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNewChat]);
+
   const handleSelectChat = useCallback((id: string) => {
     setActiveChatId(id);
     setIsSearchMode(false);
@@ -84,10 +237,21 @@ export default function Chat() {
 
   const handleTogglePin = useCallback((e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    setChats(prev => prev.map(chat =>
-      chat.id === id ? { ...chat, isPinned: !chat.isPinned } : chat
+    const chat = chats.find(item => item.id === id);
+    if (!chat) return;
+    const nextPinned = !chat.isPinned;
+    setChats(prev => prev.map(item =>
+      item.id === id ? { ...item, isPinned: nextPinned } : item
     ));
-  }, []);
+    if (isPersistedChat(id)) {
+      void chatService.updateConversation(id, { is_pinned: nextPinned }).catch(() => {
+        // Si falla, se revierte el estado local.
+        setChats(prev => prev.map(item =>
+          item.id === id ? { ...item, isPinned: chat.isPinned } : item
+        ));
+      });
+    }
+  }, [chats]);
 
   const handleDeleteChat = useCallback((e: React.MouseEvent, id: string) => {
     e.stopPropagation();
@@ -96,17 +260,29 @@ export default function Chat() {
       text: 'Esta acción es permanente y no se puede deshacer.',
       confirmText: 'Sí, eliminar',
       isDanger: true,
-      onConfirm: () => {
-        const newChats = chats.filter(c => c.id !== id);
-        if (newChats.length === 0) {
-          const initial = createInitialChat();
-          setChats([initial]);
-          setActiveChatId(initial.id);
-        } else {
-          setChats(newChats);
-          if (activeChatId === id) setActiveChatId(newChats.find(c => !c.isHidden)?.id || newChats[0].id);
+      onConfirm: async () => {
+        try {
+          if (isPersistedChat(id)) {
+            await chatService.deleteConversation(id);
+          }
+          const newChats = chats.filter(c => c.id !== id);
+          if (newChats.length === 0) {
+            const initial = createInitialChat();
+            setChats([initial]);
+            setActiveChatId(initial.id);
+          } else {
+            setChats(newChats);
+            if (activeChatId === id) setActiveChatId(newChats.find(c => !c.isHidden)?.id || newChats[0].id);
+          }
+          setCustomAlert(null);
+        } catch {
+          setCustomAlert({
+            title: 'No se pudo eliminar',
+            text: 'Revisa la conexión con el servidor e inténtalo nuevamente.',
+            confirmText: 'Entendido',
+            onConfirm: () => setCustomAlert(null),
+          });
         }
-        setCustomAlert(null);
       },
       onCancel: () => setCustomAlert(null),
     });
@@ -119,16 +295,28 @@ export default function Chat() {
       text: 'Podrás recuperarla en Configuración → Chats Ocultos.',
       confirmText: 'Sí, ocultar',
       isDanger: false,
-      onConfirm: () => {
-        setChats(prev => prev.map(chat =>
-          chat.id === id ? { ...chat, isHidden: true } : chat
-        ));
-        if (activeChatId === id) {
-          const available = chats.filter(c => c.id !== id && !c.isHidden);
-          if (available.length > 0) setActiveChatId(available[0].id);
-          else handleNewChat();
+      onConfirm: async () => {
+        try {
+          if (isPersistedChat(id)) {
+            await chatService.updateConversation(id, { is_hidden: true });
+          }
+          setChats(prev => prev.map(chat =>
+            chat.id === id ? { ...chat, isHidden: true } : chat
+          ));
+          if (activeChatId === id) {
+            const available = chats.filter(c => c.id !== id && !c.isHidden);
+            if (available.length > 0) setActiveChatId(available[0].id);
+            else handleNewChat();
+          }
+          setCustomAlert(null);
+        } catch {
+          setCustomAlert({
+            title: 'No se pudo ocultar',
+            text: 'Revisa la conexión con el servidor e inténtalo nuevamente.',
+            confirmText: 'Entendido',
+            onConfirm: () => setCustomAlert(null),
+          });
         }
-        setCustomAlert(null);
       },
       onCancel: () => setCustomAlert(null),
     });
@@ -139,13 +327,29 @@ export default function Chat() {
     setRenameBuffer(chat.title);
   }, []);
 
-  const confirmRename = useCallback(() => {
+  const confirmRename = useCallback(async () => {
     if (!renameBuffer.trim() || !renameModal) return;
-    setChats(prev => prev.map(chat =>
-      chat.id === renameModal.id ? { ...chat, title: renameBuffer.trim() } : chat
-    ));
-    setRenameModal(null);
-    setRenameBuffer('');
+    const title = renameBuffer.trim();
+    const id = renameModal.id;
+    try {
+      if (isPersistedChat(id)) {
+        await chatService.updateConversation(id, { title });
+      }
+      setChats(prev => prev.map(chat =>
+        chat.id === id ? { ...chat, title } : chat
+      ));
+      setRenameModal(null);
+      setRenameBuffer('');
+    } catch {
+      setRenameModal(null);
+      setRenameBuffer('');
+      setCustomAlert({
+        title: 'No se pudo renombrar',
+        text: 'Revisa la conexión con el servidor e inténtalo nuevamente.',
+        confirmText: 'Entendido',
+        onConfirm: () => setCustomAlert(null),
+      });
+    }
   }, [renameBuffer, renameModal]);
 
   const copyToClipboard = useCallback(async (text: string, id: string) => {
@@ -251,11 +455,19 @@ export default function Chat() {
     if (!input.trim() || loading) return;
 
     const userMsgContent = input;
-    const userMessage: Message = { id: generateId(), role: 'user', content: userMsgContent };
+    const wasGuided = guidedMode;
+    const userMessage: Message = {
+      id: generateId(),
+      role: 'user',
+      content: userMsgContent,
+      metadata: wasGuided ? { guided: true } : {},
+    };
 
     let newTitle = activeChat.title;
-    if (messages.length === 1 && newTitle === 'Nueva Consulta Legal') {
-      newTitle = userMsgContent.substring(0, 30) + (userMsgContent.length > 30 ? '...' : '');
+    if (messages.length === 0 && newTitle === 'Nueva Consulta Legal') {
+      newTitle = wasGuided
+        ? 'Consulta guiada'
+        : userMsgContent.substring(0, 30) + (userMsgContent.length > 30 ? '...' : '');
     }
 
     setChats(prev => prev.map(c => {
@@ -263,16 +475,48 @@ export default function Chat() {
       return c;
     }));
     setInput('');
+    setGuidedMode(false);
     setLoading(true);
 
     try {
-      const historyMessages = messages.filter(m => m.role === 'user' || m.role === 'assistant').slice(-8).map(m => ({ role: m.role, content: m.content }));
-      const response = await chatService.sendMessage(userMsgContent, historyMessages);
-      const assistantMessage: Message = { id: generateId(), role: 'assistant', content: response.data.answer };
+      const historyMessages = messages
+        .filter(m => m.role === 'user' || m.role === 'assistant')
+        .slice(-8)
+        .map(m => ({ role: m.role, content: m.content }));
+      const conversationId = isPersistedChat(activeChat.id) ? activeChat.id : undefined;
+      const response = await chatService.sendMessage(
+        userMsgContent,
+        historyMessages,
+        conversationId,
+        { guided: wasGuided },
+      );
+      const { answer, sources, next_steps, conversation_id, message_id, title } = response.data;
+
+      const assistantMessage: Message = {
+        id: message_id || generateId(),
+        role: 'assistant',
+        content: answer,
+        sources: sources ?? [],
+        nextSteps: next_steps ?? [],
+        metadata: { guided: wasGuided, study_mode: studentMode },
+        feedback: null,
+        createdAt: Date.now(),
+      };
+
       setChats(prev => prev.map(c => {
-        if (c.id === activeChatId) return { ...c, messages: [...c.messages, assistantMessage], updatedAt: Date.now() };
-        return c;
+        if (c.id !== activeChatId) return c;
+        return {
+          ...c,
+          id: conversation_id || c.id,
+          title: title || c.title,
+          messages: [...c.messages, assistantMessage],
+          updatedAt: Date.now(),
+        };
       }));
+
+      if (conversation_id && conversation_id !== activeChatId) {
+        setActiveChatId(conversation_id);
+      }
     } catch (err) {
       const axiosErr = err as { response?: { status?: number; data?: { code?: string; model?: string; purpose?: string; error?: string; models?: ModelPrompt[] } } };
       const statusCode = axiosErr?.response?.status;
@@ -306,11 +550,112 @@ export default function Chat() {
     } finally {
       setLoading(false);
     }
-  }, [input, loading, activeChat, messages, activeChatId]);
+  }, [input, loading, activeChat, messages, activeChatId, guidedMode, studentMode]);
 
   const handleRestoreChat = useCallback((id: string) => {
     setChats(prev => prev.map(c => c.id === id ? { ...c, isHidden: false } : c));
+    if (isPersistedChat(id)) {
+      void chatService.updateConversation(id, { is_hidden: false }).catch(() => {
+        setChats(prev => prev.map(c => c.id === id ? { ...c, isHidden: true } : c));
+      });
+    }
   }, []);
+
+  const handleToggleStudentMode = useCallback(async (enabled: boolean) => {
+    const previous = studentMode;
+    setStudentMode(enabled);
+    try {
+      await chatService.updatePreferences({ student_mode: enabled });
+    } catch {
+      setStudentMode(previous);
+      setCustomAlert({
+        title: 'No se pudo guardar la preferencia',
+        text: 'Revisa la conexión con el servidor e inténtalo nuevamente.',
+        confirmText: 'Entendido',
+        onConfirm: () => setCustomAlert(null),
+      });
+    }
+  }, [studentMode]);
+
+  const handleGuidedSubmit = useCallback((prompt: string) => {
+    setInput(prompt);
+    setGuidedMode(true);
+    setIsGuidedOpen(false);
+  }, []);
+
+  const handleOpenCaseTools = useCallback((e: React.MouseEvent, id: string, tab: CaseToolsTab) => {
+    e.stopPropagation();
+    if (!isPersistedChat(id)) {
+      setCustomAlert({
+        title: 'Conversación aún no guardada',
+        text: 'El resumen y los borradores están disponibles cuando la conversación tiene respuestas guardadas en el servidor.',
+        confirmText: 'Entendido',
+        onConfirm: () => setCustomAlert(null),
+      });
+      return;
+    }
+    setCaseTools({ chatId: id, tab });
+  }, []);
+
+  const handleOpenCaseToolsForActive = useCallback(() => {
+    if (!isPersistedChat(activeChat.id)) {
+      setCustomAlert({
+        title: 'Conversación aún no guardada',
+        text: 'El resumen y los borradores están disponibles cuando la conversación tiene respuestas guardadas en el servidor.',
+        confirmText: 'Entendido',
+        onConfirm: () => setCustomAlert(null),
+      });
+      return;
+    }
+    setCaseTools({ chatId: activeChat.id, tab: 'summary' });
+  }, [activeChat.id]);
+
+  const handleFeedback = useCallback(async (messageId: string, payload: FeedbackPayload) => {
+    try {
+      const { data } = await chatService.sendFeedback(messageId, payload);
+      setChats(prev => prev.map(chat => ({
+        ...chat,
+        messages: chat.messages.map(message =>
+          message.id === messageId ? { ...message, feedback: data } : message,
+        ),
+      })));
+    } catch {
+      setCustomAlert({
+        title: 'No se pudo registrar la valoración',
+        text: 'Revisa la conexión con el servidor e inténtalo nuevamente.',
+        confirmText: 'Entendido',
+        onConfirm: () => setCustomAlert(null),
+      });
+    }
+  }, []);
+
+  const handleExportChat = useCallback((e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const chat = chats.find(item => item.id === id);
+    if (!chat) return;
+
+    const lines: string[] = [
+      `# ${chat.title}`,
+      '',
+      `Exportado desde Sententia · ${new Date().toLocaleString('es-CL')}`,
+      '',
+    ];
+
+    chat.messages.forEach(message => {
+      lines.push(`## ${message.role === 'user' ? 'Consulta' : 'Sententia'}`, '');
+      lines.push(message.content, '');
+      if (message.sources && message.sources.length > 0) {
+        lines.push('**Fuentes**', '');
+        message.sources.forEach((source, index) => {
+          const page = typeof source.page === 'number' ? `, pág. ${source.page}` : '';
+          lines.push(`${index + 1}. ${source.document}${page} — ${source.excerpt}`);
+        });
+        lines.push('');
+      }
+    });
+
+    downloadMarkdown(chat.title, lines.join('\n'));
+  }, [chats]);
 
   const handleSuggestionClick = useCallback((text: string) => {
     setInput(text);
@@ -323,37 +668,85 @@ export default function Chat() {
         activeChatId={activeChatId}
         showSidebar={showSidebar}
         isMobileOpen={isMobileOpen}
+        ollamaOnline={ollamaOnline}
         onSelectChat={handleSelectChat}
         onNewChat={handleNewChat}
         onTogglePin={handleTogglePin}
         onDeleteChat={handleDeleteChat}
         onHideChat={handleHideChat}
         onRenameChat={startRenameModal}
+        onExportChat={handleExportChat}
+        onOpenCaseTools={handleOpenCaseTools}
         onToggleSidebar={() => setShowSidebar(prev => !prev)}
         onCloseMobile={() => setIsMobileOpen(false)}
-        onOpenSettings={() => setIsSettingsOpen(true)}
+        onOpenSettings={() => openSettings()}
         onOpenSearch={() => setIsSearchMode(true)}
       />
 
-      <main className="flex-1 flex flex-col h-screen relative">
-        <header className="h-[56px] flex items-center justify-between px-4 md:px-6 absolute top-0 left-0 right-0 z-10 pointer-events-none">
-          <div className="flex items-center gap-3 pointer-events-auto">
-            <button className="flex md:hidden bg-transparent border-none text-text-muted/50 p-1.5 rounded-lg cursor-pointer hover:bg-white/[0.04] hover:text-text-main transition-all items-center justify-center"
-              onClick={() => setIsMobileOpen(true)}>
-              <Menu size={17} />
+      <main className="relative flex h-screen min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+        <header className="relative z-10 flex h-[58px] shrink-0 items-center justify-between border-b border-white/[0.035] bg-surface/75 px-3 backdrop-blur-xl md:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              className="flex items-center justify-center rounded-lg border-none bg-transparent p-2 text-text-muted/55 transition-all hover:bg-white/[0.045] hover:text-text-main md:hidden"
+              onClick={() => setIsMobileOpen(true)} title="Abrir historial" aria-label="Abrir historial">
+              <Menu size={16} />
             </button>
             {!showSidebar && (
-              <span className="hidden md:inline font-serif text-sm font-normal text-text-sub/60 tracking-wide">Sententia</span>
+              <button
+                className="hidden items-center justify-center rounded-lg border-none bg-transparent p-2 text-text-muted/50 transition-all hover:bg-white/[0.045] hover:text-text-main md:flex"
+                onClick={() => setShowSidebar(true)} title="Mostrar panel" aria-label="Mostrar panel">
+                <PanelLeftOpen size={15} />
+              </button>
+            )}
+            <span className="truncate text-[12px] font-subtle text-text-main/75">
+              {isSearchMode ? 'Buscar en tus consultas' : isHiddenMode ? 'Chats ocultos' : activeChat.title}
+            </span>
+            <span className="hidden h-4 w-px bg-white/[0.07] sm:block" />
+            <span className="hidden items-center gap-1.5 text-[10px] font-subtle text-text-muted/65 sm:inline-flex">
+              <Scale size={11} className="text-accent/60" /> Asistente legal
+            </span>
+            {studentMode && (
+              <span className="hidden items-center gap-1 rounded-full border border-white/[0.06] bg-white/[0.02] px-2 py-0.5 text-[9px] font-subtle text-text-sub/60 sm:inline-flex">
+                <GraduationCap size={10} className="text-accent/60" /> Estudiante
+              </span>
             )}
           </div>
-          <div className="hidden md:flex items-center gap-2 pointer-events-auto">
-            <span className={`w-[5px] h-[5px] rounded-full transition-all duration-500 ${ollamaOnline ? 'bg-accent shadow-[0_0_6px_rgba(201,168,76,0.4)]' : 'bg-danger shadow-[0_0_6px_rgba(232,84,74,0.4)]'}`} />
-            <span className={`text-[9px] font-subtle tracking-[0.1em] transition-all duration-500 ${ollamaOnline ? 'text-accent/50' : 'text-danger/50'}`}>{ollamaOnline ? 'on' : 'off'}</span>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[9px] font-subtle sm:inline-flex ${
+              ollamaOnline ? 'border-accent/10 bg-accent/[0.035] text-accent/65' : 'border-danger/10 bg-danger/[0.035] text-danger/60'
+            }`} title={ollamaOnline ? 'Ollama conectado' : 'Ollama no disponible'}>
+              <span className={`h-1.5 w-1.5 rounded-full ${ollamaOnline ? 'bg-accent animate-pulse-soft' : 'bg-danger'}`} />
+              {ollamaOnline ? 'Local' : 'Offline'}
+            </span>
+            <button
+              className="flex h-8 w-8 items-center justify-center rounded-lg border-none bg-transparent text-text-muted/50 transition-all hover:bg-white/[0.045] hover:text-text-main"
+              onClick={() => setIsDocumentsOpen(true)}
+              title="Documentos privados" aria-label="Documentos privados">
+              <Paperclip size={14} />
+            </button>
+            <button
+              className="flex h-8 w-8 items-center justify-center rounded-lg border-none bg-transparent text-text-muted/50 transition-all hover:bg-white/[0.045] hover:text-text-main disabled:cursor-not-allowed disabled:opacity-30"
+              onClick={handleOpenCaseToolsForActive}
+              disabled={messages.length === 0}
+              title="Resumen y borradores del caso" aria-label="Resumen y borradores del caso">
+              <ClipboardList size={15} />
+            </button>
+            <button
+              className="flex h-8 w-8 items-center justify-center rounded-lg border-none bg-transparent text-text-muted/50 transition-all hover:bg-white/[0.045] hover:text-text-main"
+              onClick={handleNewChat} title="Nueva consulta" aria-label="Nueva consulta">
+              <SquarePen size={15} />
+            </button>
+            <button
+              className="flex h-8 w-8 items-center justify-center rounded-lg border-none bg-transparent text-text-muted/50 transition-all hover:bg-white/[0.045] hover:text-text-main"
+              onClick={() => openSettings()} title="Configuración" aria-label="Configuración">
+              <Settings size={15} />
+            </button>
           </div>
         </header>
 
         {isSearchMode ? (
-          <div className="flex flex-col flex-1 px-6 pt-20 pb-6 overflow-hidden max-w-[640px] mx-auto w-full">
+          <div className="flex flex-col flex-1 px-6 pt-8 pb-6 overflow-hidden max-w-[640px] mx-auto w-full">
             <div className="mb-5">
               <h2 className="font-serif text-lg font-normal text-text-main tracking-[-0.01em] mb-4">Historial</h2>
               <div className="relative flex items-center bg-white/[0.01] border border-white/[0.04] rounded-xl px-4 py-2.5 transition-all focus-within:border-accent/18">
@@ -365,7 +758,7 @@ export default function Chat() {
               </div>
             </div>
             <div className="flex flex-col gap-px overflow-y-auto pr-1 scrollbar-thin">
-              {chats.filter(c => !c.isHidden && c.title.toLowerCase().includes(searchQuery.toLowerCase())).map(chat => (
+              {searchResults.map(chat => (
                 <div key={chat.id} className="flex items-center gap-3 p-3 rounded-lg cursor-pointer transition-all hover:bg-white/[0.01]"
                   onClick={() => handleSelectChat(chat.id)}>
                   <div className="flex flex-col gap-0.5">
@@ -374,13 +767,13 @@ export default function Chat() {
                   </div>
                 </div>
               ))}
-              {chats.filter(c => !c.isHidden && c.title.toLowerCase().includes(searchQuery.toLowerCase())).length === 0 && (
+              {searchResults.length === 0 && (
                 <div className="text-text-muted/40 text-center py-8 text-sm font-subtle">No se encontraron conversaciones.</div>
               )}
             </div>
           </div>
         ) : isHiddenMode ? (
-          <div className="flex flex-col flex-1 px-6 pt-20 pb-6 overflow-hidden max-w-[640px] mx-auto w-full">
+          <div className="flex flex-col flex-1 px-6 pt-8 pb-6 overflow-hidden max-w-[640px] mx-auto w-full">
             <div className="mb-5">
               <h2 className="flex items-center gap-2 font-serif text-lg font-normal text-text-main tracking-[-0.01em] mb-4">
                 <EyeOff size={15} className="text-text-muted/40" /> Chats Ocultos
@@ -394,10 +787,10 @@ export default function Chat() {
               </div>
             </div>
             <div className="flex flex-col gap-px overflow-y-auto pr-1 scrollbar-thin">
-              {chats.filter(c => c.isHidden && c.title.toLowerCase().includes(hiddenSearchQuery.toLowerCase())).length === 0 ? (
+              {hiddenResults.length === 0 ? (
                 <div className="text-text-muted/40 text-center py-8 text-sm font-subtle">{hiddenSearchQuery ? 'Sin coincidencias.' : 'No hay chats ocultos.'}</div>
               ) : (
-                chats.filter(c => c.isHidden && c.title.toLowerCase().includes(hiddenSearchQuery.toLowerCase())).map(chat => (
+                hiddenResults.map(chat => (
                   <div key={chat.id} className="flex items-center gap-3 p-3 rounded-lg">
                     <div className="flex flex-col gap-0.5 flex-1">
                       <span className="text-text-main text-sm font-subtle">{chat.title}</span>
@@ -417,34 +810,75 @@ export default function Chat() {
         ) : (
           <>
             {messages.length === 0 ? (
-              <div className="flex flex-col items-center justify-center h-full w-full pb-[10vh] px-5">
-                <div className="max-w-[720px] w-full flex flex-col items-center">
-                  <div className="mb-10 text-center">
-                    <h1 className="font-serif text-5xl md:text-6xl font-normal tracking-[-0.04em] text-accent-gradient mb-2 leading-[1.1]">
-                      Sententia
+              <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-4 py-8 md:px-8">
+                <div className="pointer-events-none absolute left-1/2 top-[24%] h-[360px] w-[520px] -translate-x-1/2 rounded-full bg-accent/[0.035] blur-[110px]" />
+                <div className="relative z-[1] flex w-full max-w-[760px] flex-col items-center">
+                  <div className="mb-7 flex flex-col items-center text-center sm:mb-9">
+                    <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl border border-accent/15 bg-accent/[0.07] text-accent shadow-[0_0_44px_-20px_rgba(201,168,76,0.5)]">
+                      <Scale size={21} strokeWidth={1.5} />
+                    </div>
+                    <p className="mb-2 text-[9px] uppercase tracking-[0.24em] text-accent/60">Sententia · Derecho chileno</p>
+                    <h1 className="font-serif text-[2rem] font-normal leading-tight tracking-[-0.035em] text-text-main sm:text-[2.6rem]">
+                      ¿En qué te puedo ayudar?
                     </h1>
-                    <p className="text-text-muted/40 text-micro font-subtle uppercase tracking-[0.15em]">Asistente Legal con Inteligencia Artificial</p>
+                    <p className="mt-2 max-w-[440px] text-xs font-subtle leading-relaxed text-text-sub/75 sm:text-[13px]">
+                      Cuéntame tu situación. Te ayudaré a explorar la legislación chilena con fuentes locales.
+                    </p>
                   </div>
 
-                  <div className="w-full mb-8">
+                  <div className="mb-4 w-full">
                     <ChatInput
                       input={input}
                       loading={loading}
                       onSubmit={handleSubmit}
                       onChange={setInput}
-                      placeholder="Describa su caso o consulta legal..."
-                      footerText="Sententia es una IA basada en RAG y puede cometer errores."
+                      online={ollamaOnline}
+                      privateDocCount={privateDocCount}
+                      studentMode={studentMode}
+                      guidedMode={guidedMode}
+                      onCancelGuided={() => setGuidedMode(false)}
+                      onAttach={() => setIsDocumentsOpen(true)}
+                      onGuided={() => setIsGuidedOpen(true)}
+                      placeholder="Describe tu consulta legal…"
                     />
                   </div>
 
-                  <div className="w-full max-w-[560px]">
-                    <p className="text-2xs uppercase tracking-[0.15em] text-text-muted/40 font-normal text-center mb-3">Consultas sugeridas</p>
-                    <div className="flex flex-col gap-1.5">
-                      {SUGGESTIONS.map((text, i) => (
-                        <button key={i}
-                          onClick={() => handleSuggestionClick(text)}
-                          className="group text-left px-4 py-[11px] rounded-xl bg-white/[0.01] border border-white/[0.03] text-text-sub/70 text-sm font-subtle cursor-pointer transition-all duration-300 hover:bg-white/[0.02] hover:border-accent/12 hover:text-text-main">
-                          <span className="inline-block transition-all duration-300 group-hover:translate-x-1">{text}</span>
+                  <div className="mb-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[9px] font-subtle text-text-sub/70">
+                    <button
+                      type="button"
+                      onClick={() => setIsGuidedOpen(true)}
+                      className="inline-flex items-center gap-1.5 border-none bg-transparent p-0 text-[9px] font-subtle text-text-sub/70 transition-colors hover:text-accent cursor-pointer">
+                      <ListChecks size={11} className="text-accent/50" /> Consulta guiada por problema
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsDocumentsOpen(true)}
+                      className="inline-flex items-center gap-1.5 border-none bg-transparent p-0 text-[9px] font-subtle text-text-sub/70 transition-colors hover:text-accent cursor-pointer">
+                      <ShieldCheck size={11} className="text-accent/50" />
+                      {privateDocCount > 0
+                        ? `${privateDocCount} ${privateDocCount === 1 ? 'documento privado activo' : 'documentos privados activos'}`
+                        : 'Analizar un documento privado'}
+                    </button>
+                    <span className="inline-flex items-center gap-1.5"><Database size={11} className="text-accent/50" /> Fuentes verificables en cada respuesta</span>
+                  </div>
+
+                  <div className="w-full">
+                    <div className="mb-3 flex items-center justify-between px-1">
+                      <span className="text-[9px] uppercase tracking-[0.19em] text-text-muted/70">Para empezar</span>
+                      <span className="text-[9px] font-subtle text-text-muted/55">Elige un tema</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {SUGGESTIONS.map(({ title, desc, prompt, icon: Icon }) => (
+                        <button key={title}
+                          onClick={() => handleSuggestionClick(prompt)}
+                          className="group flex min-h-[66px] items-center gap-3 rounded-xl border border-white/[0.045] bg-white/[0.012] px-3.5 py-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/15 hover:bg-accent/[0.025]">
+                          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-white/[0.045] bg-white/[0.02] text-text-muted/45 transition-colors group-hover:border-accent/15 group-hover:text-accent/80">
+                            <Icon size={15} strokeWidth={1.6} />
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block truncate text-[11px] font-subtle text-text-main/75 group-hover:text-text-main">{title}</span>
+                            <span className="mt-0.5 block truncate text-[9px] font-subtle text-text-sub/60">{desc}</span>
+                          </span>
                         </button>
                       ))}
                     </div>
@@ -462,15 +896,23 @@ export default function Chat() {
                   onDownloadMultiple={handleMultipleModelsDownload}
                   onSkipDownload={handleSkipModelDownload}
                   onCancelDownload={handleCancelModelDownload}
+                  onFeedback={handleFeedback}
                   copiedId={copiedId}
                 />
-                <footer className="px-4 pb-4 bg-transparent relative z-10 flex flex-col items-center">
+                <footer className="relative z-10 flex flex-col items-center border-t border-white/[0.025] bg-surface/85 px-4 pb-3 pt-3 backdrop-blur-xl md:px-6">
                   <ChatInput
                     input={input}
                     loading={loading}
                     onSubmit={handleSubmit}
                     onChange={setInput}
-                    footerText="Sententia es una IA basada en RAG y puede cometer errores."
+                    online={ollamaOnline}
+                    privateDocCount={privateDocCount}
+                    studentMode={studentMode}
+                    guidedMode={guidedMode}
+                    onCancelGuided={() => setGuidedMode(false)}
+                    onAttach={() => setIsDocumentsOpen(true)}
+                    onGuided={() => setIsGuidedOpen(true)}
+                    footerText="Sententia puede cometer errores · No reemplaza asesoría jurídica profesional"
                   />
                 </footer>
               </>
@@ -501,11 +943,33 @@ export default function Chat() {
         </div>
       )}
 
+      <DocumentsModal
+        isOpen={isDocumentsOpen}
+        onClose={() => setIsDocumentsOpen(false)}
+        onCountChange={setPrivateDocCount}
+      />
+
+      <GuidedConsultationModal
+        isOpen={isGuidedOpen}
+        onClose={() => setIsGuidedOpen(false)}
+        onSubmit={handleGuidedSubmit}
+      />
+
+      <CaseToolsModal
+        isOpen={Boolean(caseTools && caseToolsChat)}
+        onClose={() => setCaseTools(null)}
+        chat={caseToolsChat}
+        initialTab={caseTools?.tab ?? 'summary'}
+      />
+
       <SettingsModal
         chats={chats}
         isSettingsOpen={isSettingsOpen}
+        initialTab={settingsTab}
         isTraining={false}
         trainingStatus={null}
+        studentMode={studentMode}
+        onToggleStudentMode={handleToggleStudentMode}
         onClose={() => setIsSettingsOpen(false)}
         onSetHiddenMode={() => { setIsSettingsOpen(false); setIsHiddenMode(true); setIsSearchMode(false); setHiddenSearchQuery(''); }}
         onDeleteChat={handleDeleteChat}
