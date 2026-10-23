@@ -2,7 +2,7 @@
 
 **Democratizando el acceso al conocimiento legal en Chile.**
 
-Sententia es un asistente legal basado en inteligencia artificial, diseñado como MVP (Producto Mínimo Viable) para demostrar la integración de **Generación Aumentada por Recuperación (RAG)** utilizando modelos de lenguaje open source ejecutados localmente vía Ollama, sin depender de servicios externos ni suscripciones.
+Sententia es un asistente legal basado en inteligencia artificial, diseñado como MVP (Producto Mínimo Viable) para demostrar la integración de **Generación Aumentada por Recuperación (RAG)** utilizando modelos de lenguaje open source ejecutados localmente vía Ollama, sin depender de servicios de IA externos ni suscripciones. La descarga inicial de los modelos requiere conexión a internet; el procesamiento posterior es local.
 
 Está orientado a estudiantes, personas naturales, emprendedores y PYMES que necesitan resolver dudas legales pero no pueden acceder a asesorías jurídicas costosas o suscripciones premium de IA.
 
@@ -13,10 +13,10 @@ Está orientado a estudiantes, personas naturales, emprendedores y PYMES que nec
 **Frontend**: React 19 con TypeScript 6, Vite 7, Tailwind CSS v4. Autenticación mediante React Context API. Comunicación HTTP con axios. Renderizado Markdown con react-markdown y remark-gfm.
 
 **Modelos locales**: Todo el procesamiento se ejecuta a través de Ollama. Los modelos configurados por defecto son:
-- `deepseek-r1:8b` — modelo de lenguaje para generar respuestas basadas en contexto legal
-- `mxbai-embed-large` — modelo de embeddings para búsqueda semántica en la base vectorial
+- `qwen3:8b` — modelo de lenguaje para generar respuestas basadas en contexto legal (modo *thinking* desactivado para reducir latencia y evitar respuestas vacías)
+- `qwen3-embedding:0.6b` — modelo de embeddings para búsqueda semántica en la base vectorial
 
-Ambos modelos pueden reemplazarse modificando las variables de entorno correspondientes.
+Ambos modelos pueden reemplazarse modificando las variables de entorno correspondientes. Los parámetros de inferencia (temperatura, `top_p`, contexto, semilla) también están expuestos en `.env` para que el comportamiento sea reproducible.
 
 ## Arquitectura RAG
 
@@ -24,9 +24,9 @@ El sistema sigue el paradigma RAG en tres etapas:
 
 1. **Indexación**: Los documentos PDF de la carpeta `data/` se dividen en fragmentos (chunks) utilizando `RecursiveCharacterTextSplitter` con separadores adaptados a documentos legales (ARTÍCULO, TÍTULO, LIBRO). Cada fragmento se convierte en un vector mediante el modelo de embeddings y se almacena en ChromaDB.
 
-2. **Recuperación**: Al recibir una consulta, el sistema busca los fragmentos más relevantes usando MMR (Maximum Marginal Relevance) con k=8 documentos y fetch_k=20. Si existe historial de conversación, la pregunta se reformula primero para mantener contexto sin depender de mensajes anteriores.
+2. **Recuperación**: Al recibir una consulta, el sistema verifica primero que el mejor resultado supere el umbral `RAG_MIN_RELEVANCE` y luego busca los fragmentos más relevantes usando MMR (Maximum Marginal Relevance) con `k=6` documentos y `fetch_k=16`. Además mantiene un índice auxiliar de artículos (SQLite FTS5) construido desde los PDFs: si la consulta menciona "Artículo 160", recupera el texto exacto de ese artículo y lo antepone al contexto, sin depender de la similitud vectorial. Para consultas frecuentes sin número de artículo existe un mapeo editable en `data/topic_articles.json` (por ejemplo, "feriado anual" → Art. 67); es una semilla mínima que debe revisarse jurídicamente antes de ampliarla. Las consultas se embeden con el prefijo de instrucción que exige Qwen3-Embedding; los documentos se indexan sin ese prefijo. Si existe historial de conversación, la pregunta se reformula primero con una instancia del modelo sin *thinking*.
 
-3. **Generación**: El contexto recuperado se envía junto con la pregunta del usuario al modelo LLM local. La respuesta se redacta estrictamente basada en ese contexto, con citas a los artículos correspondientes cuando están disponibles en los fragmentos recuperados.
+3. **Generación**: El contexto recuperado se envía junto con la pregunta del usuario al modelo LLM local. La respuesta se redacta estrictamente basada en ese contexto, con citas a los artículos correspondientes cuando están disponibles en los fragmentos recuperados. Un validador posterior comprueba que las citas `[Fuente N]` existan y que los artículos mencionados aparezcan en el contexto; si el modelo inventa una fuente, se reintenta una vez y, si persiste, se elimina la cita inválida y se advierte al usuario.
 
 El sistema incluye además un clasificador de consultas que detecta saludos, agradecimientos y despedidas mediante expresiones regulares, respondiendo de forma adecuada sin invocar al LLM ni a la base vectorial, reduciendo latencia y uso innecesario de recursos.
 
@@ -37,8 +37,8 @@ El sistema incluye además un clasificador de consultas que detecta saludos, agr
 - [Ollama](https://ollama.com/) instalado y en ejecución
 
 ```bash
-ollama pull deepseek-r1:8b
-ollama pull mxbai-embed-large
+ollama pull qwen3:8b
+ollama pull qwen3-embedding:0.6b
 ```
 
 ## Instalación
@@ -51,8 +51,10 @@ cd sententia-web
 uv sync
 cp backend/.env.example backend/.env
 # Editar backend/.env con SECRET_KEY propio (opcional)
-uv run python manage.py migrate
-uv run python manage.py runserver
+uv run python backend/manage.py migrate
+# Opcional: preconstruir el índice de artículos (evita ~35 s en la primera consulta)
+uv run python backend/manage.py rebuild_article_index
+uv run python backend/manage.py runserver
 
 # Frontend (nueva terminal)
 cd frontend
@@ -75,9 +77,22 @@ Abrir `http://localhost:5173` en el navegador. Registrarse o acceder como invita
 | `DEBUG` | `True` | Modo depuración |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | Hosts permitidos |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Origen del frontend |
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Dirección del servidor Ollama |
-| `OLLAMA_LLM_MODEL` | `deepseek-r1:8b` | Modelo para generar respuestas |
-| `OLLAMA_EMBED_MODEL` | `mxbai-embed-large` | Modelo para embeddings |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Dirección del servidor Ollama (aplica a generación y embeddings) |
+| `OLLAMA_LLM_MODEL` | `qwen3:8b` | Modelo para generar respuestas |
+| `OLLAMA_EMBED_MODEL` | `qwen3-embedding:0.6b` | Modelo para embeddings |
+| `OLLAMA_TEMPERATURE` | `0.1` | Temperatura de muestreo (baja para respuestas jurídicas estables) |
+| `OLLAMA_TOP_P` | `0.9` | Muestreo de núcleo |
+| `OLLAMA_NUM_CTX` | `8192` | Ventana de contexto; evita truncar el system prompt y las fuentes |
+| `OLLAMA_NUM_PREDICT` | `1024` | Máximo de tokens a generar por respuesta |
+| `OLLAMA_REASONING` | `False` | Desactiva el modo *thinking* del modelo en el chat |
+| `OLLAMA_KEEP_ALIVE` | `30m` | Tiempo que Ollama mantiene el modelo cargado |
+| `OLLAMA_SEED` | `42` | Semilla para respuestas reproducibles |
+| `OLLAMA_EMBED_QUERY_PREFIX` | `Instruct: Given a Chilean legal question, retrieve relevant legal articles` | Instrucción que se antepone solo a las consultas; vaciar si el embedder no la usa |
+| `RAG_MIN_RELEVANCE` | `0.30` | Score mínimo del mejor fragmento para responder |
+| `RAG_TOP_K` / `RAG_FETCH_K` | `6` / `16` | Documentos finales y candidatos en la recuperación del corpus |
+| `RAG_PRIVATE_TOP_K` / `RAG_PRIVATE_FETCH_K` | `3` / `9` | Equivalentes para documentos privados |
+| `RAG_LEXICAL_ENABLED` | `True` | Activa el índice FTS5 para recuperar el texto exacto de artículos citados |
+| `RAG_CITATION_RETRY` | `True` | Reintenta una vez si la respuesta no cita fuentes o cita fuentes inexistentes |
 | `RAG_BOOTSTRAP_DEFAULT_DATA` | `True` | Indexar PDFs automáticamente al iniciar |
 
 ### Frontend (`frontend/.env`)
@@ -145,7 +160,7 @@ Se indexan automáticamente la primera vez que se inicia el backend. Para agrega
 1. Desde la interfaz web: menú de ajustes > pestaña "Entrenar" > seleccionar archivo.
 2. Desde la shell de Django:
    ```bash
-   uv run python manage.py shell
+   uv run python backend/manage.py shell
    >>> from core.rag_logic import LegalRAG
    >>> rag = LegalRAG()
    >>> rag.ingest_file("ruta/al/documento.pdf")
@@ -186,11 +201,15 @@ src/
 
 ## Limitaciones
 
-- El rendimiento depende del hardware local. El modelo deepseek-r1:8b requiere aproximadamente 8 GB de RAM.
+- El rendimiento depende del hardware local. `qwen3:8b` en cuantización Q4 requiere aproximadamente 5,2 GB de VRAM/RAM; con 8 GB conviene mantener `OLLAMA_NUM_CTX` en 8192 y no cargar un segundo modelo grande al mismo tiempo.
 - La base de conocimiento inicial abarca once documentos, lo que significa que áreas completas del derecho chileno no están cubiertas.
-- El sistema de reformulación de preguntas utiliza el mismo LLM, incrementando la latencia en consultas con historial.
+- El sistema de reformulación de preguntas utiliza el mismo LLM (sin *thinking*), añadiendo una llamada corta en consultas con historial.
+- El validador de citas comprueba que la fuente exista y que el artículo aparezca literalmente en el contexto; no verifica la vigencia legal ni la correcta interpretación de la norma.
+- El lookup exacto de artículos funciona cuando la consulta menciona el número o coincide con un tema del mapeo `data/topic_articles.json`. Las consultas semánticas fuera de ese mapeo siguen dependiendo del ranking denso y pueden recuperar fragmentos genéricos; la siguiente mejora es un reranker o una reindexación por artículo.
+- El índice de artículos se construye en la primera consulta (unos 35 s con los once PDFs actuales) o anticipadamente con `rebuild_article_index`. Debe reconstruirse si se agregan o actualizan documentos del corpus.
+- El frontend aún carga las tipografías desde Google Fonts; para una instalación completamente offline deben self-hostearse.
 - Este proyecto no reemplaza la asesoría legal profesional. Las respuestas se generan en base al contexto recuperado y pueden contener errores si el contexto es insuficiente o impreciso.
 
 ## Diseño visual
 
-El tema Gold Glassmorphism utiliza fondos oscuros (#0a0a0f), acentos dorados (#c3a564) y paneles con efecto blur. La tipografía emplea Outfit para títulos e Inter para texto, cargadas desde Google Fonts. Las animaciones son sutiles y la interfaz es responsiva con sidebar colapsable en dispositivos móviles.
+El tema Gold Glassmorphism utiliza fondos oscuros (#0a0a0f), acentos dorados (#c3a564) y paneles con efecto blur. La tipografía emplea Newsreader para títulos y Sora para texto, cargadas desde Google Fonts. Las animaciones son sutiles y la interfaz es responsiva con sidebar colapsable en dispositivos móviles.
