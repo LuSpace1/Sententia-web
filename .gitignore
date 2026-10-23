@@ -80,3 +80,6 @@ staticfiles/
 local_settings.py
 data/chroma_db/
 data/private/
+data/lexical.db
+data/lexical.db-shm
+data/lexical.db-wal
