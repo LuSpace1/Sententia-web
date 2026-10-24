@@ -7,6 +7,7 @@ import type {
   CorpusDocument,
   CorpusResponse,
   DocumentDraft,
+  DocumentReview,
   DraftType,
   FeedbackPayload,
   MessageFeedback,
@@ -196,6 +197,12 @@ export const chatService = {
   deleteDocument: (id: string) =>
     apiClient.delete(`/api/documents/${id}/`),
 
+  getDocumentReview: (id: string) =>
+    apiClient.get<DocumentReview>(`/api/documents/${id}/review/`),
+
+  reviewDocument: (id: string) =>
+    apiClient.post<DocumentReview>(`/api/documents/${id}/review/`),
+
   getPreferences: () =>
     apiClient.get<UserPreferences>('/api/preferences/'),
 
@@ -212,6 +219,7 @@ export const chatService = {
       version?: string;
       effectiveFrom?: string | null;
       effectiveUntil?: string | null;
+      officialUrl?: string;
       notes?: string;
     },
   ) => apiClient.patch<CorpusDocument>(`/api/corpus/${id}/`, data),

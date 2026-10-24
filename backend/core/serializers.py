@@ -5,6 +5,7 @@ from .models import (
     Conversation,
     CorpusDocument,
     DocumentDraft,
+    DocumentReview,
     Message,
     MessageFeedback,
     UserDocument,
@@ -120,6 +121,38 @@ class UserDocumentSerializer(serializers.ModelSerializer):
         return _timestamp(obj.created_at)
 
 
+class DocumentReviewSerializer(serializers.ModelSerializer):
+    id = serializers.UUIDField(read_only=True)
+    documentId = serializers.UUIDField(source="document_id", read_only=True)
+    documentName = serializers.CharField(
+        source="document.original_name",
+        read_only=True,
+    )
+    documentType = serializers.CharField(source="document_type", read_only=True)
+    nextSteps = serializers.JSONField(source="next_steps", read_only=True)
+    usedLlm = serializers.BooleanField(source="used_llm", read_only=True)
+    createdAt = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DocumentReview
+        fields = [
+            "id",
+            "documentId",
+            "documentName",
+            "documentType",
+            "summary",
+            "findings",
+            "nextSteps",
+            "sources",
+            "markdown",
+            "usedLlm",
+            "createdAt",
+        ]
+
+    def get_createdAt(self, obj):
+        return _timestamp(obj.created_at)
+
+
 class UserPreferenceSerializer(serializers.ModelSerializer):
     studentMode = serializers.BooleanField(source="student_mode", required=False)
 
@@ -141,6 +174,11 @@ class CorpusDocumentSerializer(serializers.ModelSerializer):
         allow_null=True,
         required=False,
     )
+    officialUrl = serializers.URLField(
+        source="official_url",
+        allow_blank=True,
+        required=False,
+    )
     isPresent = serializers.BooleanField(source="is_present", read_only=True)
     updatedAt = serializers.SerializerMethodField()
 
@@ -155,6 +193,7 @@ class CorpusDocumentSerializer(serializers.ModelSerializer):
             "statusLabel",
             "effectiveFrom",
             "effectiveUntil",
+            "officialUrl",
             "notes",
             "isPresent",
             "updatedAt",

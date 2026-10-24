@@ -17,6 +17,7 @@ from core.views import (
     PreferencesView,
     PrivateDocumentDetailView,
     PrivateDocumentListView,
+    PrivateDocumentReviewView,
     PullModelView,
     RegisterView,
     TrainView,
@@ -68,6 +69,11 @@ urlpatterns = [
         'api/documents/<uuid:document_id>/',
         PrivateDocumentDetailView.as_view(),
         name='document-detail',
+    ),
+    path(
+        'api/documents/<uuid:document_id>/review/',
+        PrivateDocumentReviewView.as_view(),
+        name='document-review',
     ),
     path('api/models/pull/', PullModelView.as_view(), name='pull-model'),
 ]

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, Check, FileText, Loader2, Lock, Trash2,
+  AlertCircle, Check, FileSearch, FileText, Loader2, Lock, Trash2,
   UploadCloud, X,
 } from 'lucide-react';
 import { chatService } from '../services/api';
 import type { UserDocument } from '../types';
+import DocumentReviewModal from './DocumentReviewModal';
 
 interface Props {
   isOpen: boolean;
@@ -32,6 +33,7 @@ export default function DocumentsModal({ isOpen, onClose, onCountChange }: Props
   const [uploading, setUploading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState<UserDocument | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -57,6 +59,7 @@ export default function DocumentsModal({ isOpen, onClose, onCountChange }: Props
     if (!isOpen) {
       setMessage(null);
       setPendingDelete(null);
+      setReviewing(null);
       return;
     }
     void refresh();
@@ -65,11 +68,11 @@ export default function DocumentsModal({ isOpen, onClose, onCountChange }: Props
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !uploading) onClose();
+      if (event.key === 'Escape' && !uploading && !reviewing) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, uploading, onClose]);
+  }, [isOpen, uploading, reviewing, onClose]);
 
   const handleFile = async (file: File | undefined) => {
     if (!file || uploading) return;
@@ -129,9 +132,10 @@ export default function DocumentsModal({ isOpen, onClose, onCountChange }: Props
   if (!isOpen) return null;
 
   return (
+    <>
     <div
       className="fixed inset-0 z-[1200] flex items-center justify-center animate-fade-in"
-      onClick={() => !uploading && onClose()}>
+      onClick={() => !uploading && !reviewing && onClose()}>
       <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" />
       <div
         className="relative flex max-h-[86vh] w-[620px] max-w-[94vw] flex-col overflow-hidden rounded-2xl border border-white/[0.05] bg-surface shadow-[0_32px_80px_rgba(0,0,0,0.65)] animate-modal"
@@ -252,6 +256,17 @@ export default function DocumentsModal({ isOpen, onClose, onCountChange }: Props
                         )}
                       </div>
 
+                      {!isPending && document.status === 'ready' && (
+                        <button
+                          type="button"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border-none bg-accent/[0.05] px-2 py-1 text-[9px] font-subtle text-accent/70 transition-all hover:bg-accent/[0.1] hover:text-accent"
+                          onClick={() => setReviewing(document)}
+                          title="Revisar documento y detectar riesgos"
+                          aria-label={`Revisar ${document.name}`}>
+                          <FileSearch size={11} /> Revisar
+                        </button>
+                      )}
+
                       {isPending ? (
                         <div className="flex shrink-0 items-center gap-1">
                           <button
@@ -289,10 +304,16 @@ export default function DocumentsModal({ isOpen, onClose, onCountChange }: Props
 
         <footer className="border-t border-white/[0.04] px-6 py-3">
           <p className="text-[9px] font-subtle leading-relaxed text-text-muted/45">
-            Al eliminar un documento se borran también sus fragmentos del índice. Las conversaciones no se eliminan.
+            Al eliminar un documento se borran también sus fragmentos del índice y sus revisiones. Las conversaciones no se eliminan.
           </p>
         </footer>
       </div>
     </div>
+    <DocumentReviewModal
+      isOpen={Boolean(reviewing)}
+      onClose={() => setReviewing(null)}
+      document={reviewing}
+    />
+    </>
   );
 }

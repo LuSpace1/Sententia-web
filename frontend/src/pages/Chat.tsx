@@ -709,7 +709,8 @@ export default function Chat() {
         lines.push('**Fuentes**', '');
         message.sources.forEach((source, index) => {
           const page = typeof source.page === 'number' ? `, pág. ${source.page}` : '';
-          lines.push(`${index + 1}. ${source.document}${page} — ${source.excerpt}`);
+          const official = source.url ? ` · Fuente oficial: ${source.url}` : '';
+          lines.push(`${index + 1}. ${source.document}${page} — ${source.excerpt}${official}`);
         });
         lines.push('');
       }

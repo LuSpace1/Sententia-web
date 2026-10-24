@@ -21,6 +21,7 @@ from .models import (
     Conversation,
     CorpusDocument,
     DocumentDraft,
+    DocumentReview,
     Message as ChatMessage,
     MessageFeedback,
     UserDocument,
@@ -31,6 +32,7 @@ from .serializers import (
     ConversationSerializer,
     CorpusDocumentSerializer,
     DocumentDraftSerializer,
+    DocumentReviewSerializer,
     MessageFeedbackSerializer,
     UserDocumentSerializer,
     UserPreferenceSerializer,
@@ -1069,6 +1071,94 @@ class PrivateDocumentDetailView(APIView):
 
         document.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PrivateDocumentReviewView(APIView):
+    """Consulta y genera la revisión de un documento privado del usuario."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @staticmethod
+    def _get_document(request, document_id):
+        try:
+            return UserDocument.objects.get(pk=document_id, user=request.user)
+        except (UserDocument.DoesNotExist, ValidationError, ValueError):
+            return None
+
+    def get(self, request, document_id):
+        document = self._get_document(request, document_id)
+        if not document:
+            return Response(
+                {"error": "Documento no encontrado"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        review = (
+            DocumentReview.objects
+            .select_related("document")
+            .filter(document=document, user=request.user)
+            .first()
+        )
+        if not review:
+            return Response(
+                {"error": "Este documento todavía no tiene una revisión."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(DocumentReviewSerializer(review).data)
+
+    def post(self, request, document_id):
+        document = self._get_document(request, document_id)
+        if not document:
+            return Response(
+                {"error": "Documento no encontrado"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if document.status != UserDocument.Status.READY:
+            return Response(
+                {"error": "El documento todavía no está listo para revisión."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        stored_path = Path(document.stored_path) if document.stored_path else None
+        if not stored_path or not stored_path.exists():
+            return Response(
+                {"error": "No se encontró el archivo original del documento."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            result = _rag_system.review_private_document(
+                str(stored_path),
+                document_name=document.original_name,
+                corpus_metadata=_corpus_metadata(),
+            )
+        except ValueError as exc:
+            return Response(
+                {"error": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except Exception:
+            return Response(
+                {"error": "No se pudo revisar el documento. Inténtalo nuevamente."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        review = DocumentReview.objects.create(
+            user=request.user,
+            document=document,
+            document_type=result["document_type"],
+            summary=result["summary"],
+            findings=result["findings"],
+            next_steps=result["next_steps"],
+            sources=result["sources"],
+            markdown=result["markdown"],
+            used_llm=result["used_llm"],
+        )
+        return Response(
+            DocumentReviewSerializer(review).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class PullModelView(APIView):

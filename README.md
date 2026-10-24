@@ -116,7 +116,8 @@ Además del chat, Sententia incorpora un flujo de trabajo pensado para consultas
 - **Próximos pasos**: las respuestas aplicadas incluyen un plan de acciones concretas; la interfaz lo muestra como una lista de verificación.
 - **Resumen exportable**: genera un documento Markdown con hechos, normativa citada, puntos abiertos y próximos pasos para revisión por un profesional.
 - **Borradores**: produce cartas de reclamo, demandas, recursos, contratos o poderes a partir de la conversación. Los datos faltantes quedan marcados como `[COMPLETAR: ...]` y el borrador se guarda asociado al caso.
-- **Vigencia formal del corpus**: cada documento compartido puede registrar versión, estado y fechas de vigencia. Esa información se muestra en las fuentes y se entrega al modelo.
+- **Revisión de documentos**: analiza un documento privado y devuelve hallazgos priorizados (alta, media, baja), cláusulas de riesgo, formalidades ausentes, próximos pasos y fuentes legales de apoyo. El análisis estructurado es determinista; si Ollama no está disponible, el informe se genera igualmente sin LLM. Cada revisión queda guardada y se puede descargar en Markdown.
+- **Vigencia formal del corpus**: cada documento compartido puede registrar versión, estado, fechas de vigencia y una URL de fuente oficial. Esa información se muestra junto a las citas y se entrega al modelo. Los enlaces solo aparecen si el equipo administrador los registra; no se generan URL automáticamente.
 - **Modo estudiante**: añade definiciones y preguntas de repaso, y se guarda como preferencia de la cuenta.
 - **Feedback ligado a fuentes**: permite valorar una respuesta y señalar si una fuente concreta fue incorrecta, incompleta o estaba desactualizada.
 
@@ -132,10 +133,11 @@ Además del chat, Sententia incorpora un flujo de trabajo pensado para consultas
 | `/api/drafts/<id>/` | DELETE | Token requerido | Elimina un borrador propio |
 | `/api/messages/<id>/feedback/` | POST, DELETE | Token requerido | Registra o elimina la valoración de una respuesta |
 | `/api/documents/` | GET, POST | Token requerido | Lista y sube documentos privados del usuario |
-| `/api/documents/<id>/` | DELETE | Token requerido | Elimina un documento privado y sus fragmentos |
+| `/api/documents/<id>/` | DELETE | Token requerido | Elimina un documento privado, sus fragmentos y sus revisiones |
+| `/api/documents/<id>/review/` | GET, POST | Token requerido | Consulta la última revisión o genera una nueva con hallazgos y fuentes |
 | `/api/preferences/` | GET, PATCH | Token requerido | Consulta y actualiza el modo estudiante |
 | `/api/corpus/` | GET | Token requerido | Lista el corpus compartido y su vigencia registrada |
-| `/api/corpus/<id>/` | PATCH | Token requerido (staff) | Actualiza la vigencia de un documento del corpus |
+| `/api/corpus/<id>/` | PATCH | Token requerido (staff) | Actualiza la vigencia, la fuente oficial y las notas de un documento del corpus |
 | `/api/train/` | POST | Token requerido | Sube e indexa documento PDF/TXT/MD al corpus compartido |
 | `/api/models/pull/` | POST | Token requerido | Descarga modelo de Ollama (streaming NDJSON) |
 | `/api/register/` | POST | Sin autenticación | Crea usuario nuevo |
@@ -144,7 +146,7 @@ Además del chat, Sententia incorpora un flujo de trabajo pensado para consultas
 
 ### Privacidad de documentos
 
-Los documentos personales se guardan en `data/private/<user_id>/` y se indexan en una colección Chroma independiente (`private_user_<user_id>`). No se agregan al corpus compartido y se eliminan junto con sus fragmentos cuando el usuario borra el documento. La privacidad efectiva depende de cómo se despliegue el servidor: ejecutar los modelos con Ollama en el mismo equipo reduce la exposición, pero no convierte por sí solo el despliegue en 100 % local.
+Los documentos personales se guardan en `data/private/<user_id>/` y se indexan en una colección Chroma independiente (`private_user_<user_id>`). No se agregan al corpus compartido y se eliminan junto con sus fragmentos cuando el usuario borra el documento. La revisión de un documento también es privada: solo usa el texto del archivo y fuentes del corpus compartido, y no entrena ni modifica el corpus. La privacidad efectiva depende de cómo se despliegue el servidor: ejecutar los modelos con Ollama en el mismo equipo reduce la exposición, pero no convierte por sí solo el despliegue en 100 % local.
 
 ## Documentos legales incluidos
 
@@ -197,12 +199,12 @@ src/
 │   ├── ChatInput.tsx                   # Entrada de texto con auto-resize y consulta guiada
 │   ├── SettingsModal.tsx               # Configuración, modo estudiante y vigencia del corpus
 │   ├── DocumentsModal.tsx              # Documentos privados por usuario
+│   ├── DocumentReviewModal.tsx         # Hallazgos, fuentes e informe de un documento
 │   ├── GuidedConsultationModal.tsx     # Formulario de consulta guiada por problema
 │   ├── CaseToolsModal.tsx              # Resumen exportable y borradores legales
 │   ├── CustomAlert.tsx                 # Diálogo de confirmación reutilizable
 │   └── ModelDownloadBanner.tsx         # Progreso de descarga de modelos
 ├── styles/                             # Estilos específicos de páginas
-├── tests/                              # Pruebas del frontend
 └── index.css                           # Tailwind CSS v4 con tema Gold Glassmorphism
 ```
 
@@ -233,7 +235,7 @@ La colección actual (`langchain`) no se modifica. La nueva incluye metadatos de
 - El rendimiento depende del hardware local. `qwen3:8b` en cuantización Q4 requiere aproximadamente 5,2 GB de VRAM/RAM; con 8 GB conviene mantener `OLLAMA_NUM_CTX` en 8192 y no cargar un segundo modelo grande al mismo tiempo.
 - La base de conocimiento inicial abarca once documentos, lo que significa que áreas completas del derecho chileno no están cubiertas.
 - El sistema de reformulación de preguntas utiliza el mismo LLM (sin *thinking*), añadiendo una llamada corta en consultas con historial.
-- El validador de citas comprueba que la fuente exista y que el artículo aparezca literalmente en el contexto; no verifica la vigencia legal ni la correcta interpretación de la norma.
+- El validador de citas comprueba que la fuente exista y que el artículo aparezca literalmente en el contexto; no verifica la vigencia legal ni la correcta interpretación de la norma. La URL oficial es un metadato declarado por el equipo administrador: la aplicación no comprueba que el enlace siga disponible ni que el archivo coincida con esa versión.
 - El lookup exacto de artículos funciona cuando la consulta menciona el número o coincide con un tema del mapeo `data/topic_articles.json`. Las consultas semánticas fuera de ese mapeo siguen dependiendo del ranking denso y pueden recuperar fragmentos genéricos; la siguiente mejora es un reranker o una reindexación por artículo.
 - El índice de artículos se construye en la primera consulta (unos 35 s con los once PDFs actuales) o anticipadamente con `rebuild_article_index`. Debe reconstruirse si se agregan o actualizan documentos del corpus.
 - Las tipografías Newsreader y Sora están self-hosteadas en `frontend/public/fonts` bajo SIL OFL 1.1; no se requieren CDNs en runtime.

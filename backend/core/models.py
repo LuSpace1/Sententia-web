@@ -129,6 +129,7 @@ class CorpusDocument(models.Model):
     )
     effective_from = models.DateField(null=True, blank=True)
     effective_until = models.DateField(null=True, blank=True)
+    official_url = models.URLField(max_length=500, blank=True, default="")
     notes = models.TextField(blank=True, default="")
     is_present = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -147,6 +148,7 @@ class CorpusDocument(models.Model):
             "version": self.version or None,
             "effective_from": self.effective_from.isoformat() if self.effective_from else None,
             "effective_until": self.effective_until.isoformat() if self.effective_until else None,
+            "url": self.official_url or None,
             "notes": self.notes or None,
         }
 
@@ -188,6 +190,40 @@ class DocumentDraft(models.Model):
 
     def __str__(self) -> str:
         return f"{self.conversation_id} · {self.get_document_type_display()}"
+
+
+class DocumentReview(models.Model):
+    """Revisión de un documento privado con hallazgos y fuentes de apoyo."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="document_reviews",
+    )
+    document = models.ForeignKey(
+        UserDocument,
+        on_delete=models.CASCADE,
+        related_name="reviews",
+    )
+    document_type = models.CharField(max_length=120)
+    summary = models.TextField()
+    findings = models.JSONField(default=list, blank=True)
+    next_steps = models.JSONField(default=list, blank=True)
+    sources = models.JSONField(default=list, blank=True)
+    markdown = models.TextField()
+    used_llm = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["user", "-created_at"]),
+            models.Index(fields=["document", "-created_at"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.document_id} · {self.document_type}"
 
 
 class MessageFeedback(models.Model):

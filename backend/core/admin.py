@@ -4,6 +4,7 @@ from .models import (
     Conversation,
     CorpusDocument,
     DocumentDraft,
+    DocumentReview,
     Message,
     MessageFeedback,
     UserDocument,
@@ -46,7 +47,7 @@ class UserPreferenceAdmin(admin.ModelAdmin):
 class CorpusDocumentAdmin(admin.ModelAdmin):
     list_display = ("title", "filename", "status", "version", "is_present", "updated_at")
     list_filter = ("status", "is_present")
-    search_fields = ("title", "filename", "version", "notes")
+    search_fields = ("title", "filename", "version", "official_url", "notes")
     readonly_fields = ("id", "created_at", "updated_at")
 
 
@@ -55,6 +56,14 @@ class DocumentDraftAdmin(admin.ModelAdmin):
     list_display = ("title", "document_type", "user", "conversation", "created_at")
     list_filter = ("document_type",)
     search_fields = ("title", "user__username", "conversation__title")
+    readonly_fields = ("id", "created_at")
+
+
+@admin.register(DocumentReview)
+class DocumentReviewAdmin(admin.ModelAdmin):
+    list_display = ("document", "document_type", "user", "used_llm", "created_at")
+    list_filter = ("document_type", "used_llm")
+    search_fields = ("document__original_name", "user__username", "summary")
     readonly_fields = ("id", "created_at")
 
 

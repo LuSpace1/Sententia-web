@@ -2,7 +2,7 @@ import { useRef, useEffect, useState, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
-  ArrowDown, BookOpen, Check, ChevronDown, Copy, ListChecks,
+  ArrowDown, BookOpen, Check, ChevronDown, Copy, ExternalLink, ListChecks,
   Scale, ThumbsDown, ThumbsUp, X,
 } from 'lucide-react';
 import type {
@@ -147,6 +147,16 @@ function SourcesBlock({ sources }: { sources: Source[] }) {
                 )}
                 {source.date && (
                   <span className="text-[9px] font-subtle text-text-muted/45">{source.date}</span>
+                )}
+                {source.url && (
+                  <a
+                    href={source.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded border border-accent/12 bg-accent/[0.04] px-1.5 py-0.5 text-[8px] font-subtle text-accent/65 no-underline transition-all hover:bg-accent/[0.08] hover:text-accent"
+                    title="Abrir la fuente oficial">
+                    <ExternalLink size={9} /> Fuente oficial
+                  </a>
                 )}
               </div>
               <p className="mt-1.5 text-[10px] font-subtle leading-relaxed text-text-sub/60">

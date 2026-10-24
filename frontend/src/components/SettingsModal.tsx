@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   X, Database, UploadCloud, Settings as SettingsIcon,
   Palette, EyeOff, Trash2, Scale, BookMarked, GraduationCap,
-  Loader2, Save, ShieldCheck,
+  Loader2, Save, ShieldCheck, ExternalLink,
 } from 'lucide-react';
 import type {
   Chat,
@@ -65,6 +65,7 @@ export default function SettingsModal({
     version: '',
     effectiveFrom: '',
     effectiveUntil: '',
+    officialUrl: '',
     notes: '',
   });
 
@@ -103,6 +104,7 @@ export default function SettingsModal({
       version: document.version || '',
       effectiveFrom: document.effectiveFrom || '',
       effectiveUntil: document.effectiveUntil || '',
+      officialUrl: document.officialUrl || '',
       notes: document.notes || '',
     });
     setCorpusError('');
@@ -117,6 +119,7 @@ export default function SettingsModal({
         version: corpusForm.version.trim(),
         effectiveFrom: corpusForm.effectiveFrom || null,
         effectiveUntil: corpusForm.effectiveUntil || null,
+        officialUrl: corpusForm.officialUrl.trim(),
         notes: corpusForm.notes.trim(),
       });
       setCorpus(prev => prev.map(document => document.id === data.id ? data : document));
@@ -390,6 +393,15 @@ export default function SettingsModal({
                             {document.version && <span>Versión {document.version}</span>}
                             {document.effectiveFrom && <span>Desde {document.effectiveFrom}</span>}
                             {document.effectiveUntil && <span>Hasta {document.effectiveUntil}</span>}
+                            {document.officialUrl && (
+                              <a
+                                href={document.officialUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-accent/60 no-underline transition-all hover:text-accent">
+                                <ExternalLink size={9} /> Fuente oficial
+                              </a>
+                            )}
                             {!document.isPresent && <span className="text-danger/60">Archivo no encontrado en data/</span>}
                             {document.notes && <span className="text-text-sub/55">{document.notes}</span>}
                           </div>
@@ -438,6 +450,19 @@ export default function SettingsModal({
                                 />
                               </label>
                             </div>
+                            <label className="mt-2.5 flex flex-col gap-1">
+                              <span className="text-[9px] uppercase tracking-[0.12em] text-text-muted/55">URL de la fuente oficial</span>
+                              <input
+                                type="url"
+                                value={corpusForm.officialUrl}
+                                onChange={(event) => setCorpusForm(prev => ({ ...prev, officialUrl: event.target.value }))}
+                                placeholder="https://www.bcn.cl/leychile/..."
+                                className="rounded-lg border border-white/[0.06] bg-white/[0.012] px-2 py-1.5 text-[10px] font-subtle text-text-main outline-none placeholder:text-text-muted/30 focus:border-accent/25"
+                              />
+                              <span className="text-[8.5px] font-subtle leading-relaxed text-text-muted/35">
+                                Opcional. Si se registra, aparecerá como “Fuente oficial” junto a las citas. No se inventan enlaces.
+                              </span>
+                            </label>
                             <label className="mt-2.5 flex flex-col gap-1">
                               <span className="text-[9px] uppercase tracking-[0.12em] text-text-muted/55">Notas</span>
                               <textarea

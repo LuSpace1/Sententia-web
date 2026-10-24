@@ -41,6 +41,7 @@ export interface Source {
   version?: string | null;
   effectiveFrom?: string | null;
   effectiveUntil?: string | null;
+  url?: string | null;
 }
 
 export interface MessageFeedback {
@@ -122,6 +123,33 @@ export interface UserPreferences {
   updated_at?: string;
 }
 
+export type FindingSeverity = 'high' | 'medium' | 'low';
+
+export interface DocumentFinding {
+  id: string;
+  severity: FindingSeverity;
+  category: string;
+  title: string;
+  excerpt?: string;
+  explanation: string;
+  recommendation: string;
+  legalBasis?: string;
+}
+
+export interface DocumentReview {
+  id: string;
+  documentId: string;
+  documentName: string;
+  documentType: string;
+  summary: string;
+  findings: DocumentFinding[];
+  nextSteps: string[];
+  sources: Source[];
+  markdown: string;
+  usedLlm: boolean;
+  createdAt: number;
+}
+
 export type CorpusStatus = 'unknown' | 'current' | 'partial' | 'repealed';
 
 export interface CorpusDocument {
@@ -133,6 +161,7 @@ export interface CorpusDocument {
   statusLabel: string;
   effectiveFrom: string | null;
   effectiveUntil: string | null;
+  officialUrl: string;
   notes: string;
   isPresent: boolean;
   updatedAt: number;
